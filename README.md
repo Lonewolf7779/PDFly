@@ -1,18 +1,25 @@
 # PDFly
 
-A self-hostable PDF SaaS foundation with six tools:
+A self-hostable PDF SaaS platform with **13 tools**:
 
-- **Edit PDF** — visual editor with annotations (text, highlight, shapes, freehand, arrows), page
-  organization (reorder, duplicate, delete, insert blank, crop), form-field filling and signatures
+- **Edit PDF** — visual editor with text, whiteout/eraser, highlights, shapes, freehand, arrows, images, zoom, undo/redo, page organization (reorder, rotate, duplicate, delete, insert blank, crop), form-field filling and Unicode rendering
+- **Sign PDF** — draw, type or upload a transparent ink signature and stamp/resize it on any page
 - **Merge PDF** — combine PDFs in any order
 - **Split PDF** — extract every page or custom page ranges into a ZIP of PDFs
-- **Compress PDF** — re-encode embedded images, preserve text and vectors
+- **Remove Pages** — delete unwanted pages and download one clean PDF
+- **Extract Pages** — pull specific pages in custom order into a single PDF
+- **Compress PDF** — re-encode embedded images (`light` / `balanced` / `strong` / `extreme`) or hit an **exact Target KB limit** (e.g. under 200 KB)
+- **Flatten & Grayscale PDF** — lock interactive form fields or convert pages into read-only / grayscale PDFs
 - **Rotate PDF** — rotate all pages or selected pages by 90°/180°/270°
-- **Images to PDF** — JPG, PNG and WebP to a single PDF with page-size controls
+- **Watermark PDF** — stamp diagonal, centered, header/footer or tiled text watermarks with custom opacity and color
+- **Page Numbers** — add formatted header/footer numbering (`Page 1 of N`, `1 / N`, etc.)
+- **PDF to JPG / PNG** — render PDF pages as high-resolution JPG or PNG images
+- **JPG to PDF** — JPG, PNG and WebP to a single PDF with page-size controls
 
-The five core tools run through an **async job pipeline**: the web tier stores uploads, enqueues a
-job, and returns a job ID; a separate worker processes it and writes the result to storage. The
-editor still uses synchronous render/apply endpoints.
+The batch/document tools run through an **async job pipeline**: the web tier stores uploads, enqueues a
+job, and returns a job ID; a separate worker processes it and writes the result to storage. Completed PDF
+outputs can be chained directly into the next tool in one click without re-uploading. The visual editor
+uses fast render/apply endpoints.
 
 No signup, no watermarks, no database. Jobs are anonymous and protected by a per-job owner token.
 Inputs are deleted as soon as processing finishes; outputs are deleted after the configured

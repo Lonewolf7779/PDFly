@@ -25,10 +25,47 @@ import { jobsRouter } from './routes/jobs.routes';
 import { asyncHandler, pdfRouter } from './routes/pdf.routes';
 import { checkScanHealth } from './security/scan';
 
+const SEO_TOOL_SLUGS = [
+  'edit-pdf',
+  'sign-pdf',
+  'merge-pdf',
+  'split-pdf',
+  'compress-pdf',
+  'pdf-to-word',
+  'pdf-to-excel',
+  'pdf-to-powerpoint',
+  'word-to-pdf',
+  'pdf-to-jpg',
+  'jpg-to-pdf',
+  'html-to-pdf',
+  'pdf-to-text',
+  'ocr-pdf',
+  'protect-pdf',
+  'unlock-pdf',
+  'redact-pdf',
+  'watermark-pdf',
+  'organize-pdf',
+  'remove-pages',
+  'extract-pages',
+  'rotate-pdf',
+  'page-numbers',
+  'header-footer',
+  'crop-pdf',
+  'compare-pdf',
+  'repair-pdf',
+  'flatten-pdf',
+  'pdf-to-pdfa',
+  'edit-pdf-metadata',
+  'privacy',
+  'terms',
+  'about',
+  'contact',
+];
+
 function metricRoute(req: Request): string {
   if (req.route && typeof req.route.path === 'string') {
-    const path = req.route.path === '/' ? '' : req.route.path;
-    return `${req.baseUrl}${path}` || '/';
+    const routePath = req.route.path === '/' ? '' : req.route.path;
+    return `${req.baseUrl}${routePath}` || '/';
   }
   return (req.originalUrl.split('?')[0] || '/')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':id')
@@ -37,6 +74,7 @@ function metricRoute(req: Request): string {
 
 export function createApp() {
   const app = express();
+  const adsEnabled = Boolean(config.adsensePublisherId);
 
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
@@ -68,11 +106,35 @@ export function createApp() {
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:', 'blob:'],
-          fontSrc: ["'self'", 'data:'],
-          connectSrc: ["'self'"],
+          scriptSrc: adsEnabled
+            ? [
+                "'self'",
+                "'unsafe-inline'",
+                'https://pagead2.googlesyndication.com',
+                'https://partner.googleadservices.com',
+                'https://tpc.googlesyndication.com',
+                'https://adtrafficquality.google',
+              ]
+            : ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+          connectSrc: adsEnabled
+            ? [
+                "'self'",
+                'https://pagead2.googlesyndication.com',
+                'https://adtrafficquality.google',
+                'https://googleads.g.doubleclick.net',
+              ]
+            : ["'self'"],
+          frameSrc: adsEnabled
+            ? [
+                "'self'",
+                'https://googleads.g.doubleclick.net',
+                'https://tpc.googlesyndication.com',
+                'https://www.google.com',
+              ]
+            : ["'none'"],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
           formAction: ["'self'"],
@@ -92,6 +154,41 @@ export function createApp() {
   );
   app.use(compression());
   app.use(express.json({ limit: '32kb' }));
+
+  // SEO & Monetization endpoints (robots.txt, sitemap.xml, ads.txt)
+  app.get('/robots.txt', (_req, res) => {
+    res.type('text/plain').send(
+      `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${config.siteUrl}/sitemap.xml\n`,
+    );
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const urls = ['', ...SEO_TOOL_SLUGS.map((slug) => `/${slug}`)];
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls
+  .map(
+    (u) => `  <url>
+    <loc>${config.siteUrl}${u || '/'}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>${u === '' ? '1.0' : u.includes('pdf') || u.includes('pages') ? '0.9' : '0.5'}</priority>
+  </url>`,
+  )
+  .join('\n')}
+</urlset>`;
+    res.type('application/xml').send(xml);
+  });
+
+  app.get('/ads.txt', (_req, res) => {
+    if (!config.adsensePublisherId) {
+      res.status(404).type('text/plain').send('# Set ADSENSE_PUBLISHER_ID to enable ads.txt\n');
+      return;
+    }
+    const pubId = config.adsensePublisherId.replace(/^ca-/i, '');
+    res.type('text/plain').send(`google.com, ${pubId}, DIRECT, f08c47fec0942fa0\n`);
+  });
 
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -113,6 +210,14 @@ export function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'pdfly', uptime: Math.round(process.uptime()) });
   });
+
+  app.get('/api/config/public', (_req, res) => {
+    res.json({
+      adsensePublisherId: config.adsensePublisherId,
+      siteUrl: config.siteUrl,
+    });
+  });
+
   app.get(
     '/api/ready',
     asyncHandler(async (_req, res) => {

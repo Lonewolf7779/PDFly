@@ -10,7 +10,8 @@ export function parsePageSelection(input: string, totalPages: number): number[] 
       throw new AppError(`Invalid page range "${token}". Use values like 1, 3-5 or 8-.`);
     }
     const start = Number(match[1]);
-    const end = match[2] ? Number(match[2]) : totalPages;
+    const end =
+      match[2] === undefined ? start : match[2] === '' ? totalPages : Number(match[2]);
     if (start < 1 || start > totalPages || end > totalPages || end < start) {
       throw new AppError(`Page range "${token}" is outside this document (1-${totalPages}).`);
     }
@@ -19,6 +20,32 @@ export function parsePageSelection(input: string, totalPages: number): number[] 
 
   if (selected.size === 0) throw new AppError('Select at least one page.');
   return [...selected].sort((a, b) => a - b);
+}
+
+export function parseOrderedPageSelection(input: string, totalPages: number): number[] {
+  const tokens = input.split(/[\s,;]+/).filter(Boolean);
+  const ordered: number[] = [];
+
+  for (const token of tokens) {
+    const match = /^(\d+)(?:\s*-\s*(\d*))?$/.exec(token);
+    if (!match) {
+      throw new AppError(`Invalid page range "${token}". Use values like 1, 3-5 or 8-.`);
+    }
+    const start = Number(match[1]);
+    const end =
+      match[2] === undefined ? start : match[2] === '' ? totalPages : Number(match[2]);
+    if (start < 1 || start > totalPages || end < 1 || end > totalPages) {
+      throw new AppError(`Page range "${token}" is outside this document (1-${totalPages}).`);
+    }
+    if (start <= end) {
+      for (let page = start; page <= end; page += 1) ordered.push(page - 1);
+    } else {
+      for (let page = start; page >= end; page -= 1) ordered.push(page - 1);
+    }
+  }
+
+  if (ordered.length === 0) throw new AppError('Select at least one page.');
+  return ordered;
 }
 
 export function parseRangeGroups(input: string, totalPages: number): number[][] {

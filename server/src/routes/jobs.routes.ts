@@ -61,7 +61,7 @@ jobsRouter.post(
     const rawTool = req.body?.tool;
     if (!isToolName(rawTool)) throw new AppError('Unknown tool.', 400, 'UNKNOWN_TOOL');
 
-    const files = requireFiles(req.files, rawTool === 'merge' ? 2 : 1);
+    const files = requireFiles(req.files, rawTool === 'merge' || rawTool === 'compare-pdf' ? 2 : 1);
     const user = await authenticateToken(bearerToken(req.header('authorization')));
     if (!user && config.requireAuthForJobs) {
       throw new AppError('Sign in to create jobs.', 401, 'AUTH_REQUIRED');

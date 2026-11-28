@@ -187,4 +187,250 @@ describe('PDFly API', () => {
     const response = await request(app).post('/api/rotate').field('degrees', '90');
     expect(response.status).toBe(400);
   });
+
+  it('converts a single-page PDF to JPG and multi-page PDF to ZIP', async () => {
+    const single = await makePdf(1, 'one.pdf');
+    const singleRes = await request(app)
+      .post('/api/pdf-to-images')
+      .buffer(true)
+      .parse(binaryParser)
+      .field('format', 'jpg')
+      .field('dpi', '96')
+      .attach('file', single.buffer, single.name);
+    expect(singleRes.status).toBe(200);
+    expect(singleRes.headers['content-type']).toContain('image/jpeg');
+
+    const multi = await makePdf(2, 'two.pdf');
+    const multiRes = await request(app)
+      .post('/api/pdf-to-images')
+      .buffer(true)
+      .parse(binaryParser)
+      .field('format', 'png')
+      .field('dpi', '96')
+      .attach('file', multi.buffer, multi.name);
+    expect(multiRes.status).toBe(200);
+    expect(multiRes.headers['content-type']).toContain('application/zip');
+    expect(multiRes.body.subarray(0, 2).toString()).toBe('PK');
+  });
+
+  it('watermarks a PDF and adds page numbers', async () => {
+    const pdf = await makePdf(3, 'contract.pdf');
+    const wmRes = await request(app)
+      .post('/api/watermark')
+      .field('text', 'CONFIDENTIAL')
+      .field('position', 'diagonal')
+      .field('opacity', '30')
+      .attach('file', pdf.buffer, pdf.name);
+    expect(wmRes.status).toBe(200);
+    const wmDoc = await PDFDocument.load(wmRes.body);
+    expect(wmDoc.getPageCount()).toBe(3);
+
+    const numRes = await request(app)
+      .post('/api/page-numbers')
+      .field('position', 'bottom-right')
+      .field('format', 'page-x-of-y')
+      .field('startFrom', '1')
+      .attach('file', pdf.buffer, pdf.name);
+    expect(numRes.status).toBe(200);
+    const numDoc = await PDFDocument.load(numRes.body);
+    expect(numDoc.getPageCount()).toBe(3);
+  });
+
+  it('removes unwanted pages and extracts ordered pages into a single PDF', async () => {
+    const pdf = await makePdf(5, 'book.pdf');
+    const removedRes = await request(app)
+      .post('/api/remove-pages')
+      .field('selection', '2, 4-5')
+      .attach('file', pdf.buffer, pdf.name);
+    expect(removedRes.status).toBe(200);
+    const removedDoc = await PDFDocument.load(removedRes.body);
+    expect(removedDoc.getPageCount()).toBe(2);
+
+    const extractedRes = await request(app)
+      .post('/api/extract-pages')
+      .field('selection', '5, 1-2')
+      .attach('file', pdf.buffer, pdf.name);
+    expect(extractedRes.status).toBe(200);
+    const extractedDoc = await PDFDocument.load(extractedRes.body);
+    expect(extractedDoc.getPageCount()).toBe(3);
+  });
+
+  it('flattens PDFs in both form and grayscale raster modes', async () => {
+    const pdf = await makePdf(2, 'form.pdf');
+    const flatRes = await request(app)
+      .post('/api/flatten')
+      .field('mode', 'forms')
+      .attach('file', pdf.buffer, pdf.name);
+    expect(flatRes.status).toBe(200);
+
+    const grayRes = await request(app)
+      .post('/api/flatten')
+      .field('mode', 'raster')
+      .field('grayscale', 'true')
+      .field('dpi', '90')
+      .attach('file', pdf.buffer, pdf.name);
+    expect(grayRes.status).toBe(200);
+    const grayDoc = await PDFDocument.load(grayRes.body);
+    expect(grayDoc.getPageCount()).toBe(2);
+  });
+
+  it('supports crop-pdf, header-footer, pdf-to-text, and metadata tools', async () => {
+    const document = await PDFDocument.create();
+    const page = document.addPage([500, 700]);
+    page.drawText('Extractable sample line', { x: 50, y: 600, size: 14 });
+    const buf = Buffer.from(await document.save());
+
+    const cropRes = await request(app)
+      .post('/api/crop-pdf')
+      .field('top', '40')
+      .field('bottom', '40')
+      .field('left', '30')
+      .field('right', '30')
+      .attach('file', buf, 'doc.pdf');
+    expect(cropRes.status).toBe(200);
+    const croppedDoc = await PDFDocument.load(cropRes.body);
+    expect(croppedDoc.getPage(0).getCropBox().width).toBeCloseTo(440, 0);
+
+    const hfRes = await request(app)
+      .post('/api/header-footer')
+      .field('headerText', 'Confidential Case')
+      .field('footerText', 'Page {page} of {total}')
+      .attach('file', buf, 'doc.pdf');
+    expect(hfRes.status).toBe(200);
+
+    const txtRes = await request(app)
+      .post('/api/pdf-to-text')
+      .attach('file', buf, 'doc.pdf');
+    expect(txtRes.status).toBe(200);
+    expect(txtRes.text).toContain('Extractable sample line');
+
+    const metaRes = await request(app)
+      .post('/api/metadata')
+      .field('title', 'Annual Report')
+      .field('author', 'PDFly Team')
+      .attach('file', buf, 'doc.pdf');
+    expect(metaRes.status).toBe(200);
+    const metaDoc = await PDFDocument.load(metaRes.body);
+    expect(metaDoc.getTitle()).toBe('Annual Report');
+    expect(metaDoc.getAuthor()).toBe('PDFly Team');
+  });
+
+  it('serves SEO sitemap.xml and robots.txt for all 30 tools', async () => {
+    const robots = await request(app).get('/robots.txt');
+    expect(robots.status).toBe(200);
+    expect(robots.text).toContain('Sitemap:');
+
+    const sitemap = await request(app).get('/sitemap.xml');
+    expect(sitemap.status).toBe(200);
+    expect(sitemap.text).toContain('/pdf-to-word');
+    expect(sitemap.text).toContain('/protect-pdf');
+    expect(sitemap.text).toContain('/privacy');
+  });
+
+  it('encrypts PDFs with protect-pdf and unlocks them with unlock-pdf', async () => {
+    const document = await PDFDocument.create();
+    const page = document.addPage([400, 300]);
+    page.drawText('Top Secret Data', { x: 40, y: 200, size: 16 });
+    const raw = Buffer.from(await document.save());
+
+    const protectedRes = await request(app)
+      .post('/api/protect-pdf')
+      .buffer(true)
+      .parse(binaryParser)
+      .field('password', 'mySecret123')
+      .attach('file', raw, 'secret.pdf');
+    expect(protectedRes.status).toBe(200);
+
+    // Without password -> must reject with 422 INVALID_PDF_PASSWORD
+    const wrongUnlock = await request(app)
+      .post('/api/unlock-pdf')
+      .field('password', 'wrongpass')
+      .attach('file', protectedRes.body, 'protected.pdf');
+    expect(wrongUnlock.status).toBe(422);
+
+    // With right password -> unlocks cleanly
+    const rightUnlock = await request(app)
+      .post('/api/unlock-pdf')
+      .field('password', 'mySecret123')
+      .attach('file', protectedRes.body, 'protected.pdf');
+    expect(rightUnlock.status).toBe(200);
+    const unlockedDoc = await PDFDocument.load(rightUnlock.body);
+    expect(unlockedDoc.getPageCount()).toBe(1);
+  });
+
+  it('runs organize, redact, compare, repair, pdfa, word, excel, ppt, office-to-pdf, and html-to-pdf', async () => {
+    const docA = await PDFDocument.create();
+    const p1 = docA.addPage([500, 700]);
+    p1.drawText('Contact alice@example.com — Version 1', { x: 40, y: 620, size: 14 });
+    docA.addPage([500, 700]);
+    const bufA = Buffer.from(await docA.save());
+
+    const docB = await PDFDocument.create();
+    const pb = docB.addPage([500, 700]);
+    pb.drawText('Contact bob@example.com — Version 2', { x: 40, y: 620, size: 14 });
+    const bufB = Buffer.from(await docB.save());
+
+    const orgRes = await request(app)
+      .post('/api/organize-pdf')
+      .field('order', '2, blank, 1')
+      .attach('file', bufA, 'a.pdf');
+    expect(orgRes.status).toBe(200);
+    expect((await PDFDocument.load(orgRes.body)).getPageCount()).toBe(3);
+
+    const redRes = await request(app)
+      .post('/api/redact-pdf')
+      .field('redactEmails', 'true')
+      .attach('file', bufA, 'a.pdf');
+    expect(redRes.status).toBe(200);
+
+    const cmpRes = await request(app)
+      .post('/api/compare-pdf')
+      .attach('files', bufA, 'a.pdf')
+      .attach('files', bufB, 'b.pdf');
+    expect(cmpRes.status).toBe(200);
+
+    const repRes = await request(app).post('/api/repair-pdf').attach('file', bufA, 'a.pdf');
+    expect(repRes.status).toBe(200);
+
+    const pdfaRes = await request(app)
+      .post('/api/pdf-to-pdfa')
+      .field('title', 'Archive Record')
+      .attach('file', bufA, 'a.pdf');
+    expect(pdfaRes.status).toBe(200);
+
+    const wordRes = await request(app)
+      .post('/api/pdf-to-word')
+      .buffer(true)
+      .parse(binaryParser)
+      .attach('file', bufA, 'a.pdf');
+    expect(wordRes.status).toBe(200);
+    expect(wordRes.body.subarray(0, 2).toString()).toBe('PK');
+
+    // Round-trip that generated .docx straight back into office-to-pdf!
+    const docxToPdfRes = await request(app)
+      .post('/api/office-to-pdf')
+      .attach('file', wordRes.body, 'roundtrip.docx');
+    expect(docxToPdfRes.status).toBe(200);
+
+    const excelRes = await request(app)
+      .post('/api/pdf-to-excel')
+      .buffer(true)
+      .parse(binaryParser)
+      .attach('file', bufA, 'a.pdf');
+    expect(excelRes.status).toBe(200);
+    expect(excelRes.body.subarray(0, 2).toString()).toBe('PK');
+
+    const pptRes = await request(app)
+      .post('/api/pdf-to-ppt')
+      .buffer(true)
+      .parse(binaryParser)
+      .attach('file', bufB, 'b.pdf');
+    expect(pptRes.status).toBe(200);
+    expect(pptRes.body.subarray(0, 2).toString()).toBe('PK');
+
+    const htmlRes = await request(app)
+      .post('/api/html-to-pdf')
+      .attach('file', Buffer.from('<h1>Invoice</h1><p>Total due: $50</p>', 'utf8'), 'page.html');
+    expect(htmlRes.status).toBe(200);
+  });
 });

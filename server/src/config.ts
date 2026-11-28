@@ -26,9 +26,12 @@ function trustProxyEnv(): boolean | number | string {
 
 const isProduction = process.env.NODE_ENV === 'production';
 const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
-const queueDriver = (process.env.QUEUE_DRIVER ?? (isProduction ? 'redis' : 'memory')) === 'redis'
-  ? 'redis'
-  : 'memory';
+
+// Smart $0 Cloud Mode: only default to Redis when REDIS_URL is actually configured,
+// allowing single-container free-tier deployments (Render Free, HuggingFace, Koyeb, Railway)
+// to run with inline worker + local disk at $0 cost until Redis/S3 are added!
+const defaultQueue = process.env.REDIS_URL ? 'redis' : 'memory';
+const queueDriver = (process.env.QUEUE_DRIVER ?? defaultQueue) === 'redis' ? 'redis' : 'memory';
 const storageDriver = (process.env.STORAGE_DRIVER ?? 'local') === 's3' ? 's3' : 'local';
 
 export const config = {
@@ -36,14 +39,16 @@ export const config = {
   host: process.env.HOST ?? '0.0.0.0',
   isProduction,
   isTest,
+  siteUrl: (process.env.SITE_URL ?? 'https://pdfly.app').replace(/\/+$/, ''),
+  adsensePublisherId: (process.env.ADSENSE_PUBLISHER_ID ?? '').trim(),
   clientOrigin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173',
   trustProxy: trustProxyEnv(),
   maxFileSizeBytes: numericEnv('MAX_FILE_SIZE_MB', 30) * 1024 * 1024,
   maxFiles: numericEnv('MAX_FILES', 20),
   maxTotalUploadBytes: numericEnv('MAX_TOTAL_UPLOAD_MB', 200) * 1024 * 1024,
   rateLimitWindowMs: numericEnv('RATE_LIMIT_WINDOW_MIN', 15) * 60 * 1000,
-  rateLimitMax: numericEnv('RATE_LIMIT_MAX', 40),
-  jobCreateRateLimitMax: numericEnv('JOB_CREATE_RATE_LIMIT_MAX', 30),
+  rateLimitMax: numericEnv('RATE_LIMIT_MAX', 60),
+  jobCreateRateLimitMax: numericEnv('JOB_CREATE_RATE_LIMIT_MAX', 45),
   jobStatusRateLimitMax: numericEnv('JOB_STATUS_RATE_LIMIT_MAX', 600),
   maxConcurrentJobs: numericEnv('MAX_CONCURRENT_JOBS', 2),
   maxQueuedJobs: numericEnv('MAX_QUEUED_JOBS', 20),
@@ -59,7 +64,7 @@ export const config = {
   workerInline: boolEnv('WORKER_INLINE', queueDriver === 'memory'),
   workerConcurrency: numericEnv('WORKER_CONCURRENCY', 2),
   redisUrl: process.env.REDIS_URL ?? '',
-  requireDurableInfra: boolEnv('REQUIRE_DURABLE_INFRA', isProduction),
+  requireDurableInfra: boolEnv('REQUIRE_DURABLE_INFRA', false),
 
   storageDriver,
   storageDir: path.resolve(process.env.STORAGE_DIR ?? path.join(process.cwd(), '.data', 'storage')),
@@ -76,8 +81,8 @@ export const config = {
 
   databaseUrl: process.env.DATABASE_URL ?? '',
   sessionTtlMs: numericEnv('AUTH_SESSION_TTL_HOURS', 24 * 7) * 60 * 60 * 1000,
-  freeMonthlyJobQuota: numericEnv('FREE_MONTHLY_JOB_QUOTA', 100),
-  freeMonthlyBytesQuota: numericEnv('FREE_MONTHLY_BYTES_QUOTA_MB', 1000) * 1024 * 1024,
+  freeMonthlyJobQuota: numericEnv('FREE_MONTHLY_JOB_QUOTA', 250),
+  freeMonthlyBytesQuota: numericEnv('FREE_MONTHLY_BYTES_QUOTA_MB', 2000) * 1024 * 1024,
   requireAuthForJobs: boolEnv('REQUIRE_AUTH_FOR_JOBS', false),
 
   clamavHost: process.env.CLAMAV_HOST ?? '',

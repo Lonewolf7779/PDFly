@@ -72,7 +72,7 @@ export function Dropzone({ tool, files, disabled, onFiles }: Props) {
         Select {tool.multiple ? 'files' : 'file'}
       </button>
       <p className="dropzone-hint">
-        Max 30 MB per file · {tool.multiple ? 'up to 20 files' : 'PDF only'}
+        Max 30 MB per file · {tool.acceptHint ?? (tool.multiple ? 'up to 20 PDFs' : 'PDF document')}
       </p>
     </div>
   );

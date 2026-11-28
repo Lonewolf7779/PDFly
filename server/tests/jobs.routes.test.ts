@@ -135,4 +135,29 @@ describe('Async jobs API', () => {
 
     expect(response.status).toBe(400);
   });
+
+  it('runs new tools (watermark, page-numbers, pdf-to-images) through the async job pipeline', async () => {
+    const pdf = await makePdf(2, 'async-doc.pdf');
+
+    const wmJob = await request(app)
+      .post('/api/jobs')
+      .field('tool', 'watermark')
+      .field('text', 'APPROVED')
+      .field('position', 'tile')
+      .attach('files', pdf.buffer, pdf.name);
+    expect(wmJob.status).toBe(202);
+    const wmStatus = await waitForJob(wmJob.body.job.id, wmJob.body.ownerToken);
+    expect(wmStatus.status).toBe('completed');
+
+    const imgJob = await request(app)
+      .post('/api/jobs')
+      .field('tool', 'pdf-to-images')
+      .field('format', 'jpg')
+      .field('dpi', '96')
+      .attach('files', pdf.buffer, pdf.name);
+    expect(imgJob.status).toBe(202);
+    const imgStatus = await waitForJob(imgJob.body.job.id, imgJob.body.ownerToken);
+    expect(imgStatus.status).toBe('completed');
+    expect(imgStatus.output.mime).toBe('application/zip');
+  });
 });

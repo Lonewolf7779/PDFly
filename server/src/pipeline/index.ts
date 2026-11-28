@@ -42,10 +42,14 @@ function toPublicJob(record: JobRecord): PublicJob {
 
 function validateFiles(tool: ToolName, files: Express.Multer.File[]): void {
   if (files.length === 0) throw new AppError('Please select a file.');
-  if (tool === 'merge' && files.length < 2) {
-    throw new AppError('Select at least two PDF files to merge.');
+  if ((tool === 'merge' || tool === 'compare-pdf') && files.length < 2) {
+    throw new AppError(
+      tool === 'compare-pdf'
+        ? 'Select two PDF files to compare.'
+        : 'Select at least two PDF files to merge.',
+    );
   }
-  if (tool !== 'merge' && tool !== 'images-to-pdf' && files.length !== 1) {
+  if (tool !== 'merge' && tool !== 'compare-pdf' && tool !== 'images-to-pdf' && files.length !== 1) {
     throw new AppError('This tool accepts exactly one file.');
   }
 
@@ -62,6 +66,18 @@ function validateFiles(tool: ToolName, files: Express.Multer.File[]): void {
     if (tool === 'images-to-pdf') {
       if (!isImage(file.buffer)) {
         throw new AppError(`"${file.originalname}" is not a supported image (JPEG, PNG or WebP).`, 415);
+      }
+    } else if (tool === 'ocr-pdf') {
+      if (!hasSignature(file.buffer, 'pdf') && !isImage(file.buffer)) {
+        throw new AppError(`"${file.originalname}" must be a PDF or image (JPEG, PNG, WebP).`, 415);
+      }
+    } else if (tool === 'office-to-pdf') {
+      if (!/\.(docx|xlsx|csv|txt|md)$/i.test(file.originalname)) {
+        throw new AppError('Upload a .docx, .xlsx, .csv, .txt or .md file.', 415);
+      }
+    } else if (tool === 'html-to-pdf') {
+      if (!/\.(html?|txt|md)$/i.test(file.originalname)) {
+        throw new AppError('Upload an .html, .htm, .txt or .md file.', 415);
       }
     } else if (!hasSignature(file.buffer, 'pdf')) {
       throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);

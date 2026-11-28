@@ -1,9 +1,11 @@
 import type { EditOperations, PageSpec, RenderedPage } from './editorTypes';
 
-export async function renderEditorPages(
+const CHUNK_SIZE = 30;
+
+async function renderBatch(
   file: File,
-  pages?: PageSpec[],
-  dpi = 110,
+  pages: PageSpec[] | undefined,
+  dpi: number,
 ): Promise<RenderedPage[]> {
   const form = new FormData();
   form.append('file', file);
@@ -17,6 +19,23 @@ export async function renderEditorPages(
   }
   const body = (await response.json()) as { pages: RenderedPage[] };
   return body.pages;
+}
+
+export async function renderEditorPages(
+  file: File,
+  pages?: PageSpec[],
+  dpi = 115,
+): Promise<RenderedPage[]> {
+  if (!pages || pages.length <= CHUNK_SIZE) {
+    return renderBatch(file, pages, dpi);
+  }
+  const results: RenderedPage[] = [];
+  for (let index = 0; index < pages.length; index += CHUNK_SIZE) {
+    const batch = pages.slice(index, index + CHUNK_SIZE);
+    const rendered = await renderBatch(file, batch, dpi);
+    results.push(...rendered);
+  }
+  return results;
 }
 
 export async function applyEditorChanges(file: File, operations: EditOperations): Promise<Blob> {

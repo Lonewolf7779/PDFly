@@ -1,19 +1,68 @@
 import { AppError } from '../errors';
 import { logger, serializeError } from '../logger';
 import { recordJobFinished } from '../metrics';
+import {
+  comparePdfs,
+  organizePdf,
+  pdfToPdfA,
+  protectPdf,
+  redactPdf,
+  repairPdf,
+  unlockPdf,
+} from '../services/advanced-pdf.service';
 import { compressPdf } from '../services/compress.service';
 import {
+  htmlToPdf,
+  ocrPdf,
+  officeToPdf,
+  pdfToExcel,
+  pdfToPpt,
+  pdfToWord,
+} from '../services/convert.service';
+import {
+  addHeaderFooterPdf,
+  addPageNumbers,
+  cropPdfMargins,
+  editMetadataPdf,
+  extractPagesPdf,
+  flattenPdf,
   imagesToPdf,
   mergePdfs,
+  pdfToImages,
+  pdfToText,
+  removePagesPdf,
   rotatePdf,
   splitPdf,
+  watermarkPdf,
   type OutputFile,
   type UploadedFile,
 } from '../services/pdf.service';
 import { sanitizeFilename } from '../utils/files';
 import { zipFiles } from '../utils/zip';
 import { storage } from '../storage';
-import type { CompressOptions, ImageOptions, RotateOptions, SplitOptions } from './options';
+import type {
+  CompressOptions,
+  CropPdfOptions,
+  ExtractPagesOptions,
+  FlattenOptions,
+  HeaderFooterOptions,
+  HtmlToPdfOptions,
+  ImageOptions,
+  MetadataOptions,
+  OcrPdfOptions,
+  OrganizePdfOptions,
+  PageNumbersOptions,
+  PdfToImagesOptions,
+  PdfToPdfAOptions,
+  PdfToTextOptions,
+  ProtectPdfOptions,
+  RedactPdfOptions,
+  RemovePagesOptions,
+  RotateOptions,
+  SplitOptions,
+  UnlockPdfOptions,
+  WatermarkOptions,
+} from './options';
 import type { JobError, JobMeta, JobOutput, JobRecord } from './types';
 import type { JobStore } from './store';
 
@@ -41,7 +90,8 @@ async function execute(
         },
       };
     case 'compress': {
-      const result = await compressPdf(files[0], (record.options as CompressOptions).level);
+      const opts = record.options as CompressOptions;
+      const result = await compressPdf(files[0], opts.level, opts.targetKb);
       return {
         output: { name: 'pdfly-compressed.pdf', mime: 'application/pdf', data: result.data },
         meta: {
@@ -55,6 +105,52 @@ async function execute(
       return { output: await rotatePdf(files[0], record.options as RotateOptions) };
     case 'images-to-pdf':
       return { output: await imagesToPdf(files, record.options as ImageOptions) };
+    case 'pdf-to-images':
+      return { output: await pdfToImages(files[0], record.options as PdfToImagesOptions) };
+    case 'watermark':
+      return { output: await watermarkPdf(files[0], record.options as WatermarkOptions) };
+    case 'page-numbers':
+      return { output: await addPageNumbers(files[0], record.options as PageNumbersOptions) };
+    case 'remove-pages':
+      return { output: await removePagesPdf(files[0], record.options as RemovePagesOptions) };
+    case 'extract-pages':
+      return { output: await extractPagesPdf(files[0], record.options as ExtractPagesOptions) };
+    case 'flatten':
+      return { output: await flattenPdf(files[0], record.options as FlattenOptions) };
+    case 'crop-pdf':
+      return { output: await cropPdfMargins(files[0], record.options as CropPdfOptions) };
+    case 'header-footer':
+      return { output: await addHeaderFooterPdf(files[0], record.options as HeaderFooterOptions) };
+    case 'pdf-to-text':
+      return { output: await pdfToText(files[0], record.options as PdfToTextOptions) };
+    case 'metadata':
+      return { output: await editMetadataPdf(files[0], record.options as MetadataOptions) };
+    case 'protect-pdf':
+      return { output: await protectPdf(files[0], record.options as ProtectPdfOptions) };
+    case 'unlock-pdf':
+      return { output: await unlockPdf(files[0], record.options as UnlockPdfOptions) };
+    case 'organize-pdf':
+      return { output: await organizePdf(files[0], record.options as OrganizePdfOptions) };
+    case 'redact-pdf':
+      return { output: await redactPdf(files[0], record.options as RedactPdfOptions) };
+    case 'compare-pdf':
+      return { output: await comparePdfs(files) };
+    case 'repair-pdf':
+      return { output: await repairPdf(files[0]) };
+    case 'pdf-to-pdfa':
+      return { output: await pdfToPdfA(files[0], record.options as PdfToPdfAOptions) };
+    case 'pdf-to-word':
+      return { output: await pdfToWord(files[0]) };
+    case 'pdf-to-excel':
+      return { output: await pdfToExcel(files[0]) };
+    case 'pdf-to-ppt':
+      return { output: await pdfToPpt(files[0]) };
+    case 'office-to-pdf':
+      return { output: await officeToPdf(files[0]) };
+    case 'html-to-pdf':
+      return { output: await htmlToPdf(files[0], record.options as HtmlToPdfOptions) };
+    case 'ocr-pdf':
+      return { output: await ocrPdf(files[0], record.options as OcrPdfOptions) };
   }
 }
 

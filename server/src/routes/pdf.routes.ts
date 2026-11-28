@@ -4,12 +4,62 @@ import { z } from 'zod';
 import { config } from '../config';
 import { AppError } from '../errors';
 import { pdfJobs } from '../jobs';
+import {
+  compressSchema,
+  cropPdfSchema,
+  extractPagesSchema,
+  flattenSchema,
+  headerFooterSchema,
+  htmlToPdfSchema,
+  imageSchema,
+  metadataSchema,
+  ocrPdfSchema,
+  organizePdfSchema,
+  pageNumbersSchema,
+  pdfToImagesSchema,
+  pdfToPdfASchema,
+  pdfToTextSchema,
+  protectPdfSchema,
+  redactPdfSchema,
+  removePagesSchema,
+  rotateSchema,
+  splitSchema,
+  unlockPdfSchema,
+  watermarkSchema,
+} from '../pipeline/options';
+import {
+  comparePdfs,
+  organizePdf,
+  pdfToPdfA,
+  protectPdf,
+  redactPdf,
+  repairPdf,
+  unlockPdf,
+} from '../services/advanced-pdf.service';
 import { compressPdf, type CompressionLevel } from '../services/compress.service';
 import {
+  htmlToPdf,
+  ocrPdf,
+  officeToPdf,
+  pdfToExcel,
+  pdfToPpt,
+  pdfToWord,
+} from '../services/convert.service';
+import {
+  addHeaderFooterPdf,
+  addPageNumbers,
+  cropPdfMargins,
+  editMetadataPdf,
+  extractPagesPdf,
+  flattenPdf,
   imagesToPdf,
   mergePdfs,
+  pdfToImages,
+  pdfToText,
+  removePagesPdf,
   rotatePdf,
   splitPdf,
+  watermarkPdf,
   type OutputFile,
   type UploadedFile,
 } from '../services/pdf.service';
@@ -23,7 +73,7 @@ export const asyncHandler =
     Promise.resolve(handler(req, res, next)).catch(next);
   };
 
-function makeUploader(kind: 'pdf' | 'image') {
+function makeUploader(kind: 'pdf' | 'image' | 'any') {
   const pdfOk = (file: Express.Multer.File) =>
     file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname);
   const imageOk = (file: Express.Multer.File) =>
@@ -39,6 +89,10 @@ function makeUploader(kind: 'pdf' | 'image') {
       fieldSize: 16 * 1024,
     },
     fileFilter: (_req, file, callback) => {
+      if (kind === 'any') {
+        callback(null, true);
+        return;
+      }
       const accepted = kind === 'pdf' ? pdfOk(file) : imageOk(file);
       if (!accepted) {
         callback(new AppError(`Only ${kind === 'pdf' ? 'PDF' : 'JPEG, PNG or WebP'} files are accepted.`, 415));
@@ -49,29 +103,13 @@ function makeUploader(kind: 'pdf' | 'image') {
   });
 }
 
-const uploads = { pdf: makeUploader('pdf'), image: makeUploader('image') };
+const uploads = {
+  pdf: makeUploader('pdf'),
+  image: makeUploader('image'),
+  any: makeUploader('any'),
+};
 
 export const pdfUpload = uploads.pdf;
-
-const splitSchema = z.object({
-  mode: z.enum(['pages', 'ranges']).default('pages'),
-  selection: z.string().trim().max(4000).default(''),
-});
-const rotateSchema = z.object({
-  degrees: z.coerce.number().refine((value) => [90, 180, 270].includes(value), {
-    message: 'Choose 90, 180 or 270 degrees.',
-  }) as unknown as z.ZodType<90 | 180 | 270>,
-  selection: z.string().trim().max(4000).default(''),
-});
-const compressSchema = z.object({
-  level: z.enum(['light', 'balanced', 'strong']).default('balanced'),
-});
-const imageSchema = z.object({
-  pageSize: z.enum(['fit', 'a4', 'letter']).default('a4'),
-  orientation: z.enum(['auto', 'portrait', 'landscape']).default('auto'),
-  margin: z.coerce.number().min(0).max(72).default(24),
-  quality: z.coerce.number().min(40).max(100).default(85),
-});
 
 function parseOptions<T extends z.ZodTypeAny>(schema: T, raw: unknown): z.output<T> {
   const result = schema.safeParse(raw ?? {});
@@ -142,7 +180,7 @@ pdfRouter.post(
     await scanUploads(uploaded);
     const file = toUploaded(uploaded)[0];
     const result = await pdfJobs.run('pdf.compress', () =>
-      compressPdf(file, options.level as CompressionLevel),
+      compressPdf(file, options.level as CompressionLevel, options.targetKb),
     );
     res.setHeader('X-PDFly-Original-Size', String(result.originalSize));
     res.setHeader('X-PDFly-Images-Optimized', String(result.replacedImages));
@@ -177,5 +215,275 @@ pdfRouter.post(
     const files = toUploaded(uploaded);
     const output = await pdfJobs.run('pdf.images-to-pdf', () => imagesToPdf(files, options));
     sendFile(res, output);
+  }),
+);
+
+pdfRouter.post(
+  '/pdf-to-images',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(pdfToImagesSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.to-images', () => pdfToImages(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/watermark',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(watermarkSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.watermark', () => watermarkPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/page-numbers',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(pageNumbersSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.page-numbers', () => addPageNumbers(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/remove-pages',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(removePagesSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.remove-pages', () => removePagesPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/extract-pages',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(extractPagesSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.extract-pages', () => extractPagesPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/flatten',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(flattenSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.flatten', () => flattenPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/crop-pdf',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(cropPdfSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.crop-pdf', () => cropPdfMargins(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/header-footer',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(headerFooterSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.header-footer', () => addHeaderFooterPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/pdf-to-text',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(pdfToTextSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.pdf-to-text', () => pdfToText(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/metadata',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(metadataSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.metadata', () => editMetadataPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/protect-pdf',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(protectPdfSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.protect', () => protectPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/unlock-pdf',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(unlockPdfSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.unlock', () => unlockPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/organize-pdf',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(organizePdfSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.organize', () => organizePdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/redact-pdf',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(redactPdfSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.redact', () => redactPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/compare-pdf',
+  uploads.pdf.array('files', 2),
+  asyncHandler(async (req, res) => {
+    const uploaded = requireFiles(req.files, 2);
+    await scanUploads(uploaded);
+    const files = toUploaded(uploaded);
+    sendFile(res, await pdfJobs.run('pdf.compare', () => comparePdfs(files)));
+  }),
+);
+
+pdfRouter.post(
+  '/repair-pdf',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.repair', () => repairPdf(file)));
+  }),
+);
+
+pdfRouter.post(
+  '/pdf-to-pdfa',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(pdfToPdfASchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.pdfa', () => pdfToPdfA(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/pdf-to-word',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.to-word', () => pdfToWord(file)));
+  }),
+);
+
+pdfRouter.post(
+  '/pdf-to-excel',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.to-excel', () => pdfToExcel(file)));
+  }),
+);
+
+pdfRouter.post(
+  '/pdf-to-ppt',
+  uploads.pdf.single('file'),
+  asyncHandler(async (req, res) => {
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.to-ppt', () => pdfToPpt(file)));
+  }),
+);
+
+pdfRouter.post(
+  '/office-to-pdf',
+  uploads.any.single('file'),
+  asyncHandler(async (req, res) => {
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.office-to-pdf', () => officeToPdf(file)));
+  }),
+);
+
+pdfRouter.post(
+  '/html-to-pdf',
+  uploads.any.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(htmlToPdfSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.html-to-pdf', () => htmlToPdf(file, options)));
+  }),
+);
+
+pdfRouter.post(
+  '/ocr-pdf',
+  uploads.any.single('file'),
+  asyncHandler(async (req, res) => {
+    const options = parseOptions(ocrPdfSchema, req.body);
+    const uploaded = requireFiles(req.file ? [req.file] : [], 1);
+    await scanUploads(uploaded);
+    const file = toUploaded(uploaded)[0];
+    sendFile(res, await pdfJobs.run('pdf.ocr', () => ocrPdf(file, options)));
   }),
 );

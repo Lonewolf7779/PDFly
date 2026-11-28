@@ -15,7 +15,10 @@ export function ToolCard({ tool, onClick }: Props) {
         <Icon size={26} strokeWidth={1.8} />
       </span>
       <span className="tool-card-body">
-        <span className="tool-card-title">{tool.name}</span>
+        <span className="tool-card-title-row">
+          <span className="tool-card-title">{tool.name}</span>
+          {tool.badge && <span className="tool-card-badge">{tool.badge}</span>}
+        </span>
         <span className="tool-card-description">{tool.description}</span>
       </span>
       <span className="tool-card-arrow" aria-hidden="true">
