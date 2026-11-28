@@ -62,4 +62,32 @@ describe('Accounts', () => {
       code: 'QUOTA_EXCEEDED',
     });
   });
+
+  it('sets and authenticates via XSS-safe httpOnly session cookies', async () => {
+    const email = `cookie-${Date.now()}@example.com`;
+    const registered = await request(app)
+      .post('/api/auth/register')
+      .send({ email, password: 'correct-horse-battery' })
+      .expect(201);
+
+    const setCookie = registered.headers['set-cookie'];
+    const cookies = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+    expect(cookies.some((c: string) => c.includes('pdfly_session=') && c.includes('HttpOnly'))).toBe(true);
+
+    const cookiePair = cookies[0].split(';')[0];
+    const me = await request(app)
+      .get('/api/auth/me')
+      .set('Cookie', cookiePair)
+      .expect(200);
+    expect(me.body.user.email).toBe(email);
+
+    await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', cookiePair)
+      .expect(204);
+    await request(app)
+      .get('/api/auth/me')
+      .set('Cookie', cookiePair)
+      .expect(401);
+  });
 });

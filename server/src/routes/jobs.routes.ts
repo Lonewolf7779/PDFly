@@ -3,8 +3,8 @@ import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import {
   authenticateToken,
-  bearerToken,
   checkQuota,
+  extractSessionToken,
   recordUsage,
   subjectKeyFor,
 } from '../accounts/service';
@@ -62,7 +62,8 @@ jobsRouter.post(
     if (!isToolName(rawTool)) throw new AppError('Unknown tool.', 400, 'UNKNOWN_TOOL');
 
     const files = requireFiles(req.files, rawTool === 'merge' || rawTool === 'compare-pdf' ? 2 : 1);
-    const user = await authenticateToken(bearerToken(req.header('authorization')));
+    const token = extractSessionToken(req.header('authorization'), req.header('cookie'));
+    const user = await authenticateToken(token);
     if (!user && config.requireAuthForJobs) {
       throw new AppError('Sign in to create jobs.', 401, 'AUTH_REQUIRED');
     }

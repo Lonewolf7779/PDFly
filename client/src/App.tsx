@@ -18,6 +18,7 @@ import { processFiles } from './api';
 import { fetchCurrentUser, logout, type AuthUser } from './authApi';
 import { AccountPanel } from './components/AccountPanel';
 import { AdSlot } from './components/AdSlot';
+import { CookieBanner, readCookieConsent, type ConsentChoice } from './components/CookieBanner';
 import { Dropzone, FileList } from './components/Dropzone';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
@@ -90,6 +91,7 @@ export default function App() {
   const [adsenseId, setAdsenseId] = useState<string>(
     () => (import.meta.env.VITE_ADSENSE_CLIENT as string | undefined) ?? '',
   );
+  const [cookieConsent, setCookieConsent] = useState<ConsentChoice>(() => readCookieConsent());
 
   const workspaceRef = useRef<HTMLElement>(null);
   const editorInputRef = useRef<HTMLInputElement>(null);
@@ -457,6 +459,7 @@ export default function App() {
                           publisherId={adsenseId}
                           format="rectangle"
                           placement="Workspace Companion"
+                          nonPersonalized={cookieConsent !== 'accepted'}
                         />
                       </div>
                     </div>
@@ -561,6 +564,7 @@ export default function App() {
                     publisherId={adsenseId}
                     format="horizontal"
                     placement="Homepage Leaderboard"
+                    nonPersonalized={cookieConsent !== 'accepted'}
                   />
                 </div>
               </div>
@@ -617,6 +621,11 @@ export default function App() {
       </main>
 
       <Footer onSelectTool={selectTool} onSelectLegal={openLegal} />
+
+      <CookieBanner
+        onOpenPrivacy={() => openLegal('privacy')}
+        onConsentChange={(choice) => setCookieConsent(choice)}
+      />
 
       {showAccount ? (
         <AccountPanel

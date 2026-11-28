@@ -1,3 +1,4 @@
+import { config } from '../config';
 import { AppError } from '../errors';
 import { logger, serializeError } from '../logger';
 import { recordJobFinished } from '../metrics';
@@ -154,6 +155,30 @@ async function execute(
   }
 }
 
+function withJobTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(
+        new AppError(
+          'Processing timed out on this file. Try splitting or compressing smaller batches.',
+          408,
+          'JOB_TIMEOUT',
+        ),
+      );
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function processJob(store: JobStore, jobId: string): Promise<void> {
   const record = await store.get(jobId);
   if (!record || record.status === 'completed') return;
@@ -172,7 +197,10 @@ export async function processJob(store: JobStore, jobId: string): Promise<void> 
       });
     }
 
-    const { output: result, meta } = await execute(record, files);
+    const { output: result, meta } = await withJobTimeout(
+      execute(record, files),
+      config.jobTimeoutMs,
+    );
     const output: JobOutput = {
       key: `outputs/${jobId}/${sanitizeFilename(result.name)}`,
       name: result.name,

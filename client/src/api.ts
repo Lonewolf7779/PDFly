@@ -56,6 +56,7 @@ export async function processFiles(
   const sessionToken = getSessionToken();
   const create = await fetch('/api/jobs', {
     method: 'POST',
+    credentials: 'same-origin',
     body: form,
     headers: sessionToken ? { Authorization: `Bearer ${sessionToken}` } : undefined,
   });

@@ -35,14 +35,25 @@ export async function loadPdf(file: UploadedFile): Promise<PDFDocument> {
   if (!hasSignature(file.buffer, 'pdf')) {
     throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
   }
+  let doc: PDFDocument;
   try {
-    return await PDFDocument.load(file.buffer);
+    doc = await PDFDocument.load(file.buffer);
   } catch {
     throw new AppError(
       `Could not read "${file.originalname}". It may be password-protected or corrupted.`,
       422,
     );
   }
+  let pageCount = 0;
+  try {
+    pageCount = doc.getPageCount();
+  } catch {
+    throw new AppError(`Could not read pages in "${file.originalname}". It may be corrupted.`, 422);
+  }
+  if (pageCount === 0) {
+    throw new AppError(`"${file.originalname}" contains no readable PDF pages or is corrupted.`, 422);
+  }
+  return doc;
 }
 
 async function finish(name: string, document: PDFDocument): Promise<OutputFile> {

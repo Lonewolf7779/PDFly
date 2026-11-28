@@ -379,9 +379,21 @@ describe('PDFly API', () => {
 
     const redRes = await request(app)
       .post('/api/redact-pdf')
+      .buffer(true)
+      .parse(binaryParser)
+      .field('terms', 'Version 1')
       .field('redactEmails', 'true')
       .attach('file', bufA, 'a.pdf');
     expect(redRes.status).toBe(200);
+    // Cryptographic & extraction proof: redacted strings must NOT exist in raw PDF bytes or text streams!
+    expect(redRes.body.includes(Buffer.from('alice@example.com'))).toBe(false);
+    expect(redRes.body.includes(Buffer.from('Version 1'))).toBe(false);
+    const redactedTextRes = await request(app)
+      .post('/api/pdf-to-text')
+      .attach('file', redRes.body, 'redacted.pdf');
+    expect(redactedTextRes.status).toBe(200);
+    expect(redactedTextRes.text).not.toContain('alice@example.com');
+    expect(redactedTextRes.text).not.toContain('Version 1');
 
     const cmpRes = await request(app)
       .post('/api/compare-pdf')
@@ -432,5 +444,13 @@ describe('PDFly API', () => {
       .post('/api/html-to-pdf')
       .attach('file', Buffer.from('<h1>Invoice</h1><p>Total due: $50</p>', 'utf8'), 'page.html');
     expect(htmlRes.status).toBe(200);
+
+    // Malformed / hostile PDF bytes must reject cleanly with 422 instead of crashing
+    const corruptPdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Broken /Stream >>\ngarbage-xref', 'utf8');
+    const badMerge = await request(app)
+      .post('/api/rotate')
+      .field('degrees', '90')
+      .attach('file', corruptPdf, 'corrupt.pdf');
+    expect(badMerge.status).toBe(422);
   });
 });

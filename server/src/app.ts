@@ -190,18 +190,39 @@ ${urls
     res.type('text/plain').send(`google.com, ${pubId}, DIRECT, f08c47fec0942fa0\n`);
   });
 
+  let inflightUploadBytes = 0;
+
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     const raw = req.headers['content-length'];
     if (raw) {
       const length = Number(raw);
-      if (Number.isFinite(length)) recordUploadBytes(length);
-      if (Number.isFinite(length) && length > config.maxTotalUploadBytes) {
-        res.status(413).json({
-          error: `Total upload must be smaller than ${Math.round(config.maxTotalUploadBytes / (1024 * 1024))} MB.`,
-          code: 'PAYLOAD_TOO_LARGE',
-        });
-        return;
+      if (Number.isFinite(length) && length > 0) {
+        recordUploadBytes(length);
+        if (length > config.maxTotalUploadBytes) {
+          res.status(413).json({
+            error: `Total upload must be smaller than ${Math.round(config.maxTotalUploadBytes / (1024 * 1024))} MB.`,
+            code: 'PAYLOAD_TOO_LARGE',
+          });
+          return;
+        }
+        if (inflightUploadBytes + length > config.maxInflightUploadBytes) {
+          res.setHeader('Retry-After', '5');
+          res.status(503).json({
+            error: 'Server is busy processing large uploads. Please retry in a few seconds.',
+            code: 'UPLOAD_BACKPRESSURE',
+          });
+          return;
+        }
+        inflightUploadBytes += length;
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          inflightUploadBytes = Math.max(0, inflightUploadBytes - length);
+        };
+        res.on('finish', release);
+        res.on('close', release);
       }
     }
     next();

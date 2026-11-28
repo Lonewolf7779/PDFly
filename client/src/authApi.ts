@@ -7,29 +7,29 @@ export type AuthUser = {
 
 type AuthResponse = { user: AuthUser; token: string };
 
-const TOKEN_KEY = 'pdfly-session-token';
+const SESSION_HINT_KEY = 'pdfly-has-session';
+const LEGACY_TOKEN_KEY = 'pdfly-session-token';
 
+// Backwards-compatible helper (no longer stores raw bearer secrets in localStorage)
 export function getSessionToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  return null;
 }
 
-function storeToken(token: string): void {
+function setSessionHint(active: boolean): void {
   try {
-    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    if (active) localStorage.setItem(SESSION_HINT_KEY, '1');
+    else localStorage.removeItem(SESSION_HINT_KEY);
   } catch {
     /* storage unavailable */
   }
 }
 
-function clearToken(): void {
+function hasSessionHint(): boolean {
   try {
-    localStorage.removeItem(TOKEN_KEY);
+    return localStorage.getItem(SESSION_HINT_KEY) === '1';
   } catch {
-    /* storage unavailable */
+    return false;
   }
 }
 
@@ -45,12 +45,13 @@ async function submit(
 ): Promise<AuthUser> {
   const response = await fetch(`/api/auth/${path}`, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
   });
   if (!response.ok) throw new Error(await readError(response, 'Authentication failed.'));
   const body = (await response.json()) as AuthResponse;
-  storeToken(body.token);
+  setSessionHint(true);
   return body.user;
 }
 
@@ -63,14 +64,13 @@ export function login(email: string, password: string): Promise<AuthUser> {
 }
 
 export async function fetchCurrentUser(): Promise<AuthUser | null> {
-  const token = getSessionToken();
-  if (!token) return null;
+  if (!hasSessionHint()) return null;
   const response = await fetch('/api/auth/me', {
-    headers: { Authorization: `Bearer ${token}` },
+    credentials: 'same-origin',
     cache: 'no-store',
   });
   if (response.status === 401) {
-    clearToken();
+    setSessionHint(false);
     return null;
   }
   if (!response.ok) return null;
@@ -79,12 +79,9 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 }
 
 export async function logout(): Promise<void> {
-  const token = getSessionToken();
-  if (token) {
-    await fetch('/api/auth/logout', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    }).catch(() => undefined);
-  }
-  clearToken();
+  await fetch('/api/auth/logout', {
+    method: 'POST',
+    credentials: 'same-origin',
+  }).catch(() => undefined);
+  setSessionHint(false);
 }

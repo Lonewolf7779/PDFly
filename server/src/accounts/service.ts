@@ -110,6 +110,28 @@ export function bearerToken(header: string | undefined): string | undefined {
   return match?.[1]?.trim() || undefined;
 }
 
+export function cookieToken(cookieHeader: string | undefined, name = 'pdfly_session'): string | undefined {
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(';')) {
+    const [rawKey, ...rest] = part.trim().split('=');
+    if (rawKey === name && rest.length > 0) {
+      try {
+        return decodeURIComponent(rest.join('=').trim()) || undefined;
+      } catch {
+        return rest.join('=').trim() || undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function extractSessionToken(
+  authHeader: string | undefined,
+  cookieHeader: string | undefined,
+): string | undefined {
+  return bearerToken(authHeader) ?? cookieToken(cookieHeader);
+}
+
 export function subjectKeyFor(user: User | null, ip?: string): string {
   if (user) return `user:${user.id}`;
   const digest = createHash('sha256').update(ip ?? 'unknown').digest('hex');

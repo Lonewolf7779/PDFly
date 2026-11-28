@@ -28,9 +28,16 @@ type Props = {
   slot?: string;
   format?: 'auto' | 'horizontal' | 'rectangle';
   placement: string;
+  nonPersonalized?: boolean;
 };
 
-export function AdSlot({ publisherId, slot = 'auto', format = 'auto', placement }: Props) {
+export function AdSlot({
+  publisherId,
+  slot = 'auto',
+  format = 'auto',
+  placement,
+  nonPersonalized = false,
+}: Props) {
   const pushed = useRef(false);
   const previewMode =
     typeof window !== 'undefined' && window.location.search.includes('adpreview=1');
@@ -61,6 +68,7 @@ export function AdSlot({ publisherId, slot = 'auto', format = 'auto', placement 
           data-ad-client={client}
           data-ad-slot={slot}
           data-ad-format={format}
+          data-npa={nonPersonalized ? '1' : undefined}
           data-full-width-responsive="true"
         />
       ) : (

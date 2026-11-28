@@ -1,16 +1,18 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { config } from '../config';
 import { AppError } from '../errors';
 import {
   authenticateToken,
-  bearerToken,
+  extractSessionToken,
   login,
   logout,
   publicUser,
   register,
 } from '../accounts/service';
 import { asyncHandler } from './pdf.routes';
+
+const SESSION_COOKIE = 'pdfly_session';
 
 const authLimiter = rateLimit({
   windowMs: config.rateLimitWindowMs,
@@ -20,6 +22,25 @@ const authLimiter = rateLimit({
   message: { error: 'Too many authentication attempts. Please try again later.' },
 });
 
+function setSessionCookie(res: Response, token: string): void {
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: config.isProduction,
+    maxAge: config.sessionTtlMs,
+    path: '/api',
+  });
+}
+
+function clearSessionCookie(res: Response): void {
+  res.clearCookie(SESSION_COOKIE, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: config.isProduction,
+    path: '/api',
+  });
+}
+
 export const authRouter = Router();
 
 authRouter.post(
@@ -27,6 +48,7 @@ authRouter.post(
   authLimiter,
   asyncHandler(async (req, res) => {
     const result = await register(req.body?.email, req.body?.password);
+    setSessionCookie(res, result.token);
     res.status(201).json(result);
   }),
 );
@@ -35,14 +57,18 @@ authRouter.post(
   '/login',
   authLimiter,
   asyncHandler(async (req, res) => {
-    res.json(await login(req.body?.email, req.body?.password));
+    const result = await login(req.body?.email, req.body?.password);
+    setSessionCookie(res, result.token);
+    res.json(result);
   }),
 );
 
 authRouter.post(
   '/logout',
   asyncHandler(async (req, res) => {
-    await logout(bearerToken(req.header('authorization')));
+    const token = extractSessionToken(req.header('authorization'), req.header('cookie'));
+    await logout(token);
+    clearSessionCookie(res);
     res.status(204).end();
   }),
 );
@@ -50,7 +76,8 @@ authRouter.post(
 authRouter.get(
   '/me',
   asyncHandler(async (req, res) => {
-    const user = await authenticateToken(bearerToken(req.header('authorization')));
+    const token = extractSessionToken(req.header('authorization'), req.header('cookie'));
+    const user = await authenticateToken(token);
     if (!user) throw new AppError('Authentication required.', 401, 'UNAUTHORIZED');
     res.json({ user: publicUser(user) });
   }),

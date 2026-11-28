@@ -2,6 +2,7 @@ services:
   pdfly:
     build: .
     container_name: pdfly
+    user: '1000:1000'
     restart: unless-stopped
     init: true
     read_only: true
@@ -17,6 +18,9 @@ services:
     stop_grace_period: 20s
     ports:
       - '3001:3001'
+    networks:
+      - public-edge
+      - internal-backend
     volumes:
       - pdfly-data:/app/.data
     depends_on:
@@ -25,13 +29,15 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3001
-      TRUST_PROXY: 'false'
-      MAX_FILE_SIZE_MB: 30
-      MAX_FILES: 20
-      MAX_TOTAL_UPLOAD_MB: 200
+      TRUST_PROXY: '1'
+      MAX_FILE_SIZE_MB: 25
+      MAX_FILES: 15
+      MAX_TOTAL_UPLOAD_MB: 75
+      MAX_INFLIGHT_UPLOAD_MB: 180
+      JOB_TIMEOUT_MS: 90000
       RATE_LIMIT_WINDOW_MIN: 15
-      RATE_LIMIT_MAX: 40
-      JOB_CREATE_RATE_LIMIT_MAX: 30
+      RATE_LIMIT_MAX: 60
+      JOB_CREATE_RATE_LIMIT_MAX: 45
       JOB_STATUS_RATE_LIMIT_MAX: 600
       QUEUE_DRIVER: redis
       REDIS_URL: redis://redis:6379
@@ -39,7 +45,7 @@ services:
       WORKER_CONCURRENCY: 2
       STORAGE_DRIVER: local
       STORAGE_DIR: /app/.data/storage
-      REQUIRE_DURABLE_INFRA: 'false'
+      REQUIRE_DURABLE_INFRA: ${REQUIRE_DURABLE_INFRA:-false}
       CLAMAV_HOST: ${CLAMAV_HOST:-}
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       CLAMAV_REQUIRED: ${CLAMAV_REQUIRED:-false}
@@ -53,13 +59,18 @@ services:
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       DATABASE_URL: ${DATABASE_URL:-}
       AUTH_SESSION_TTL_HOURS: 168
-      FREE_MONTHLY_JOB_QUOTA: 100
-      FREE_MONTHLY_BYTES_QUOTA_MB: 1000
+      FREE_MONTHLY_JOB_QUOTA: 250
+      FREE_MONTHLY_BYTES_QUOTA_MB: 2000
       REQUIRE_AUTH_FOR_JOBS: ${REQUIRE_AUTH_FOR_JOBS:-false}
+      SITE_URL: ${SITE_URL:-https://pdfly.app}
+      ADSENSE_PUBLISHER_ID: ${ADSENSE_PUBLISHER_ID:-}
 
+  # Sandboxed worker: runs non-root, read-only rootfs, cap_drop ALL, and isolated on an
+  # internal-only network with ZERO outbound internet egress.
   worker:
     build: .
     container_name: pdfly-worker
+    user: '1000:1000'
     command: ['node', 'server/dist/worker.js']
     restart: unless-stopped
     init: true
@@ -74,6 +85,8 @@ services:
     mem_limit: 2g
     cpus: 2.0
     stop_grace_period: 20s
+    networks:
+      - internal-backend
     volumes:
       - pdfly-data:/app/.data
     depends_on:
@@ -81,9 +94,10 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      MAX_FILE_SIZE_MB: 30
-      MAX_FILES: 20
-      MAX_TOTAL_UPLOAD_MB: 200
+      MAX_FILE_SIZE_MB: 25
+      MAX_FILES: 15
+      MAX_TOTAL_UPLOAD_MB: 75
+      JOB_TIMEOUT_MS: 90000
       QUEUE_DRIVER: redis
       REDIS_URL: redis://redis:6379
       WORKER_INLINE: 'false'
@@ -100,6 +114,8 @@ services:
     container_name: pdfly-postgres
     profiles: ['db']
     restart: unless-stopped
+    networks:
+      - internal-backend
     environment:
       POSTGRES_DB: pdfly
       POSTGRES_USER: pdfly
@@ -118,6 +134,8 @@ services:
     profiles: ['av']
     restart: unless-stopped
     mem_limit: 2g
+    networks:
+      - internal-backend
     volumes:
       - clamav-data:/var/lib/clamav
     healthcheck:
@@ -133,6 +151,8 @@ services:
     restart: unless-stopped
     command: ['redis-server', '--appendonly', 'yes']
     mem_limit: 512m
+    networks:
+      - internal-backend
     volumes:
       - redis-data:/data
     healthcheck:
@@ -140,6 +160,13 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+networks:
+  public-edge:
+    driver: bridge
+  internal-backend:
+    driver: bridge
+    internal: true
 
 volumes:
   pdfly-data:
