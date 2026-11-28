@@ -13,6 +13,7 @@ import { pdfJobs } from './jobs';
 import { logger, serializeError } from './logger';
 import {
   metricsTokenMatches,
+  recordFeedback,
   recordHttpRequest,
   recordUploadBytes,
   renderMetrics,
@@ -155,7 +156,16 @@ export function createApp() {
   app.use(compression());
   app.use(express.json({ limit: '32kb' }));
 
-  // SEO & Monetization endpoints (robots.txt, sitemap.xml, ads.txt)
+  // SEO & Monetization endpoints (robots.txt, sitemap.xml, ads.txt, security.txt)
+  app.get('/.well-known/security.txt', (_req, res) => {
+    const expires = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+    res
+      .type('text/plain')
+      .send(
+        `Contact: https://github.com/Lonewolf7779/PDFly/security/advisories\nExpires: ${expires}\nPreferred-Languages: en\nCanonical: ${config.siteUrl}/.well-known/security.txt\n`,
+      );
+  });
+
   app.get('/robots.txt', (_req, res) => {
     res.type('text/plain').send(
       `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${config.siteUrl}/sitemap.xml\n`,
@@ -194,6 +204,23 @@ ${urls
 
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
+    // CSRF guard for state-mutating requests carrying cookie sessions in production
+    if (
+      config.isProduction &&
+      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      (req.header('cookie') ?? '').includes('pdfly_session=')
+    ) {
+      const secFetchSite = req.header('sec-fetch-site');
+      const origin = req.header('origin');
+      const allowedOrigins = config.clientOrigin.split(',').map((o) => o.trim());
+      if (
+        (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'same-site') ||
+        (origin && !allowedOrigins.includes(origin))
+      ) {
+        res.status(403).json({ error: 'Cross-site request blocked.', code: 'CSRF_BLOCKED' });
+        return;
+      }
+    }
     const raw = req.headers['content-length'];
     if (raw) {
       const length = Number(raw);
@@ -237,6 +264,17 @@ ${urls
       adsensePublisherId: config.adsensePublisherId,
       siteUrl: config.siteUrl,
     });
+  });
+
+  app.post('/api/feedback', (req, res) => {
+    const tool = typeof req.body?.tool === 'string' ? req.body.tool.slice(0, 40) : '';
+    const rating = req.body?.rating;
+    if (!/^[a-z0-9-]+$/.test(tool) || (rating !== 'up' && rating !== 'down')) {
+      res.status(400).json({ error: 'Invalid feedback payload.' });
+      return;
+    }
+    recordFeedback(tool, rating);
+    res.status(204).end();
   });
 
   app.get(

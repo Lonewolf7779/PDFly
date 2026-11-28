@@ -33,7 +33,7 @@ A full-stack, self-hostable PDF SaaS platform featuring **30 PDF tools**, a **Se
 
 ### Optimize & OCR (5)
 - **Compress PDF (`/compress-pdf`)** — Re-encode `/DCTDecode` & `/FlateDecode` image streams (`light`, `balanced`, `strong`, `extreme`) or hit an **exact Target KB limit** (`100 KB`, `200 KB`, `500 KB`, or custom KB).
-- **OCR PDF (`/ocr-pdf`)** — `tesseract.js` Optical Character Recognition (`eng`, `hin`, `spa`, `fra`, `deu`) outputting searchable PDFs (invisible selectable text layer) or `.txt`.
+- **OCR PDF (`/ocr-pdf`)** — `tesseract.js` Optical Character Recognition (`eng`, `hin`, `guj`, `mar`, `tam`, `tel`, `ben`, `spa`, `fra`, `deu`) outputting searchable PDFs (invisible selectable text layer) or `.txt`.
 - **Compare PDF (`/compare-pdf`)** — Compares two PDFs page-by-page and generates a color-coded diff report.
 - **Repair PDF (`/repair-pdf`)** — Salvages readable page streams from damaged or corrupt-XRef PDFs.
 - **PDF to PDF/A (`/pdf-to-pdfa`)** — Embeds ISO 19005-1 (`PDF/A-1b`) XMP metadata and archival identifiers.
@@ -64,11 +64,13 @@ PDFly supports **two deployment modes** from the same codebase:
 ## Security, Privacy & Compliance
 
 - **Isolated Non-Root Worker:** In `docker-compose.yml`, `worker` runs as UID `1000:1000` with `read_only: true`, `cap_drop: ALL`, `no-new-privileges:true`, `pids_limit: 256`, and attaches **only** to an `internal: true` Docker network with zero outbound internet access.
+- **Hostile File & Decompression-Bomb Defenses:** Enforces central-directory ZIP-bomb inspection on `.docx`/`.xlsx` archives (`413 ARCHIVE_BOMB_DETECTED` on `>600` entries, `>60 MB` uncompressed size, ZIP64 headers, or `>80:1` compression ratios), `sharp` pixel-dimension caps (`36 MP`), PDF page-count ceilings (`300` pages), canvas MediaBox clamps (`4096 px`), and SSRF-free local-only HTML-to-PDF parsing (never executes Office macros or fetches remote URLs).
 - **Upload Memory Backpressure & Job Timeouts:** Enforces magic-byte signature validation, per-file (`25 MB`) and total-request (`75 MB`) caps, global concurrent upload byte backpressure (`MAX_INFLIGHT_UPLOAD_MB=180` → `503 Retry-After`), and per-job execution timeouts (`JOB_TIMEOUT_MS=90000`).
 - **Fail-Closed Malware Scanning:** When `CLAMAV_HOST` and `CLAMAV_REQUIRED=true` are set, every upload is streamed over `zINSTREAM` to ClamAV; infected files return `422 MALWARE_DETECTED` and scanner outages fail closed (`503`).
-- **XSS-Safe Authentication & Per-Job Tokens:** Account sessions use **`httpOnly; SameSite=Lax` cookies** (`pdfly_session`, `Secure` in production) with optional `Bearer` token support for API clients. Anonymous jobs use SHA-256 hashed one-time `x-job-token` headers checked via `timingSafeEqual`.
-- **Automatic File Deletion:** Input files are deleted immediately after processing finishes or fails; outputs are purged automatically every `CLEANUP_INTERVAL_MIN` (`JOB_TTL_MIN` retention).
-- **SEO, Legal & GDPR AdSense Support:** Built-in `/privacy`, `/terms`, `/about`, and `/contact` pages, `/sitemap.xml`, `/robots.txt`, `/ads.txt`, and a GDPR cookie consent banner (`CookieBanner.tsx`) that switches AdSense slots to non-personalized mode (`data-npa="1"`) unless accepted.
+- **XSS-Safe Auth, CSRF Guard & Per-Job Tokens:** Account sessions use **`httpOnly; SameSite=Lax` cookies** (`pdfly_session`, `Secure` in production) protected by `Origin` / `Sec-Fetch-Site` CSRF validation on state-mutating cookie requests, plus Argon2-class `scrypt` password hashing (`N=16384`) and login rate limiting. Anonymous jobs use SHA-256 hashed one-time `x-job-token` headers checked via `timingSafeEqual`.
+- **1-Click "Delete Now" & Auto-Purge:** Input files are deleted immediately after processing finishes or fails; outputs are purged automatically every `CLEANUP_INTERVAL_MIN` (`JOB_TTL_MIN` retention) **or immediately on user demand via `DELETE /api/jobs/:id` ("Delete from server now")**.
+- **CI/CD, SAST & Supply-Chain Security:** Automated GitHub Actions workflow (`.github/workflows/ci.yml` running lint, typecheck, build, test, and Docker build), CodeQL SAST (`.github/workflows/codeql.yml`), Dependabot (`.github/dependabot.yml`), and RFC 9116 `/.well-known/security.txt`.
+- **SEO, PWA, Legal (GDPR + India DPDP Act 2023) & AdSense Support:** Installable mobile-first PWA (`manifest.webmanifest`), live 4-stage progress bar, anonymous satisfaction telemetry (`pdfly_tool_feedback_total`), `/privacy` (covering EEA/UK GDPR & India's DPDP Act 2023), `/terms`, `/about`, `/contact`, `/sitemap.xml`, `/robots.txt`, `/ads.txt`, and a GDPR cookie consent banner (`CookieBanner.tsx`) that defaults AdSense slots to non-personalized mode (`data-npa="1"`).
 
 See [RUNBOOK.md](./RUNBOOK.md) for Cloudflare WAF/TLS setup, ClamAV activation, monitoring, and incident response.
 

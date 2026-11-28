@@ -159,5 +159,16 @@ describe('Async jobs API', () => {
     const imgStatus = await waitForJob(imgJob.body.job.id, imgJob.body.ownerToken);
     expect(imgStatus.status).toBe('completed');
     expect(imgStatus.output.mime).toBe('application/zip');
+
+    // One-click Delete Now wipes output immediately and returns 404 thereafter
+    const delRes = await request(app)
+      .delete(`/api/jobs/${imgJob.body.job.id}`)
+      .set('x-job-token', imgJob.body.ownerToken);
+    expect(delRes.status).toBe(204);
+
+    const afterDel = await request(app)
+      .get(`/api/jobs/${imgJob.body.job.id}/download`)
+      .set('x-job-token', imgJob.body.ownerToken);
+    expect(afterDel.status).toBe(404);
   });
 });

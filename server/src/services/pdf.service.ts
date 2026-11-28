@@ -1,7 +1,7 @@
 import { createCanvas } from '@napi-rs/canvas';
 import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
-import sharp from 'sharp';
 import { AppError, assert } from '../errors';
+import { clampCanvasDimensions, MAX_PDF_PAGES, safeSharp } from '../security/guards';
 import { baseName, hasSignature, isImage } from '../utils/files';
 import {
   parseOrderedPageSelection,
@@ -52,6 +52,9 @@ export async function loadPdf(file: UploadedFile): Promise<PDFDocument> {
   }
   if (pageCount === 0) {
     throw new AppError(`"${file.originalname}" contains no readable PDF pages or is corrupted.`, 422);
+  }
+  if (pageCount > MAX_PDF_PAGES) {
+    throw new AppError(`PDFs with more than ${MAX_PDF_PAGES} pages are not supported.`, 413, 'TOO_MANY_PAGES');
   }
   return doc;
 }
@@ -180,12 +183,12 @@ export async function imagesToPdf(files: UploadedFile[], options: ImageOptions):
   for (const file of files) {
     assert(isImage(file.buffer), `"${file.originalname}" is not a supported image (JPEG, PNG or WebP).`, 415);
 
-    const metadata = await sharp(file.buffer).metadata();
+    const metadata = await safeSharp(file.buffer).metadata();
     const width = metadata.width ?? 0;
     const height = metadata.height ?? 0;
     assert(width > 0 && height > 0, `Could not read image "${file.originalname}".`, 422);
 
-    const jpeg = await sharp(file.buffer)
+    const jpeg = await safeSharp(file.buffer)
       .rotate()
       .flatten({ background: '#ffffff' })
       .jpeg({ quality: options.quality, mozjpeg: true })
@@ -282,11 +285,11 @@ export async function pdfToImages(
 
   for (const index of indices) {
     const page = await document.getPage(index + 1);
-    const viewport = page.getViewport({ scale });
-    const canvas = createCanvas(
-      Math.max(1, Math.floor(viewport.width)),
-      Math.max(1, Math.floor(viewport.height)),
-    );
+    const rawViewport = page.getViewport({ scale });
+    const clamped = clampCanvasDimensions(rawViewport.width, rawViewport.height);
+    const viewport =
+      clamped.scaleFactor < 1 ? page.getViewport({ scale: scale * clamped.scaleFactor }) : rawViewport;
+    const canvas = createCanvas(clamped.width, clamped.height);
     const context = canvas.getContext('2d');
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -302,13 +305,13 @@ export async function pdfToImages(
       rendered.push({
         name: `${stem}-page-${index + 1}.png`,
         mime: 'image/png',
-        data: await sharp(rawPng).png({ compressionLevel: 8 }).toBuffer(),
+        data: await safeSharp(rawPng).png({ compressionLevel: 8 }).toBuffer(),
       });
     } else {
       rendered.push({
         name: `${stem}-page-${index + 1}.jpg`,
         mime: 'image/jpeg',
-        data: await sharp(rawPng)
+        data: await safeSharp(rawPng)
           .flatten({ background: '#ffffff' })
           .jpeg({ quality: options.quality, mozjpeg: true })
           .toBuffer(),
@@ -573,7 +576,7 @@ export async function flattenPdf(
       background: '#ffffff',
     }).promise;
 
-    let pipeline = sharp(canvas.toBuffer('image/png')).flatten({ background: '#ffffff' });
+    let pipeline = safeSharp(canvas.toBuffer('image/png')).flatten({ background: '#ffffff' });
     if (options.grayscale) pipeline = pipeline.grayscale();
     const jpg = await pipeline.jpeg({ quality: 82, mozjpeg: true }).toBuffer();
     const embedded = await out.embedJpg(jpg);

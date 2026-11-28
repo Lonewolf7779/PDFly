@@ -162,6 +162,17 @@ export async function getJobDownload(
   return { stream: await storage.getStream(record.output.key), record };
 }
 
+export async function deleteJobNow(id: string, token: string | undefined): Promise<boolean> {
+  const record = await authorizeJob(id, token);
+  if (!record) return false;
+  await Promise.all([
+    storage.deletePrefix(`outputs/${id}`).catch(() => undefined),
+    storage.deletePrefix(`inputs/${id}`).catch(() => undefined),
+    jobStore.delete(id).catch(() => undefined),
+  ]);
+  return true;
+}
+
 export async function checkPipelineHealth(): Promise<{ queue: boolean; storage: boolean }> {
   const [queue, storageHealthy] = await Promise.all([
     jobQueue.healthCheck().catch(() => false),

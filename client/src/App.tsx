@@ -29,7 +29,13 @@ import { ToolCard } from './components/ToolCard';
 import { ToolOptions } from './components/ToolOptions';
 import type { EditorTool } from './editorTypes';
 import { getTool, getToolBySlug, TOOL_CATEGORIES, TOOLS } from './tools';
-import type { ProcessResult, ToolCategory, ToolId, ToolOptions as Options } from './types';
+import type {
+  JobStage,
+  ProcessResult,
+  ToolCategory,
+  ToolId,
+  ToolOptions as Options,
+} from './types';
 
 const STEPS = [
   { icon: Upload, title: 'Choose from 30 tools', text: 'Edit text in place, convert Word/Excel/PPT, OCR, protect or compress.' },
@@ -82,6 +88,7 @@ export default function App() {
     return initial ? getTool(initial).defaults : {};
   });
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState<JobStage>('uploading');
   const [error, setError] = useState('');
   const [result, setResult] = useState<ProcessResult | null>(null);
   const [editorSession, setEditorSession] = useState<{ file: File; mode: EditorTool } | null>(null);
@@ -272,10 +279,11 @@ export default function App() {
   async function handleProcess() {
     if (!activeTool || files.length === 0) return;
     setBusy(true);
+    setStage('uploading');
     setError('');
     setResult(null);
     try {
-      setResult(await processFiles(getTool(activeTool), files, options));
+      setResult(await processFiles(getTool(activeTool), files, options, setStage));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Something went wrong. Please try again.');
     } finally {
@@ -425,10 +433,47 @@ export default function App() {
                         />
                       </div>
                       <div className="workspace-column">
+                        <div className="privacy-promise-strip">
+                          <ShieldCheck size={15} />
+                          <span>
+                            Inputs deleted immediately · Outputs auto-deleted in 60 min (or 1-click Delete Now)
+                          </span>
+                        </div>
                         <ToolOptions tool={tool.id} options={options} onChange={changeOptions} />
                         {error && (
                           <div className="alert alert-error" role="alert">
                             <AlertCircle size={18} /> <span>{error}</span>
+                          </div>
+                        )}
+                        {busy && (
+                          <div className="job-progress-card" role="status" aria-live="polite">
+                            <div className="job-progress-head">
+                              <Loader2 size={15} className="spin" />
+                              <span>
+                                {stage === 'uploading'
+                                  ? '1/4 Uploading securely…'
+                                  : stage === 'queued'
+                                    ? '2/4 Queued in worker…'
+                                    : stage === 'processing'
+                                      ? '3/4 Processing document…'
+                                      : '4/4 Preparing download…'}
+                              </span>
+                            </div>
+                            <div className="job-progress-track">
+                              <div
+                                className="job-progress-fill"
+                                style={{
+                                  width:
+                                    stage === 'uploading'
+                                      ? '25%'
+                                      : stage === 'queued'
+                                        ? '50%'
+                                        : stage === 'processing'
+                                          ? '80%'
+                                          : '96%',
+                                }}
+                              />
+                            </div>
                           </div>
                         )}
                         <button

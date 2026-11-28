@@ -452,5 +452,35 @@ describe('PDFly API', () => {
       .field('degrees', '90')
       .attach('file', corruptPdf, 'corrupt.pdf');
     expect(badMerge.status).toBe(422);
+
+    // Crafted DOCX ZIP-bomb header (100 B compressed claiming 200 MB uncompressed = 2,000,000:1 ratio) must be blocked with 413
+    const fakeZipBomb = Buffer.alloc(98);
+    // Central directory entry at offset 0 (46 bytes + 8-byte filename = 54 bytes)
+    fakeZipBomb.writeUInt32LE(0x02014b50, 0);
+    fakeZipBomb.writeUInt32LE(100, 20); // compressed size = 100 bytes
+    fakeZipBomb.writeUInt32LE(200 * 1024 * 1024, 24); // uncompressed size = 200 MB!
+    fakeZipBomb.writeUInt16LE(8, 28); // filename len = 8
+    fakeZipBomb.write('word.xml', 46, 'ascii');
+    // End of Central Directory at offset 54 (22 bytes)
+    fakeZipBomb.writeUInt32LE(0x06054b50, 54);
+    fakeZipBomb.writeUInt16LE(1, 64); // 1 entry
+    fakeZipBomb.writeUInt32LE(54, 66); // CD size
+    fakeZipBomb.writeUInt32LE(0, 70); // CD offset
+
+    const bombRes = await request(app)
+      .post('/api/office-to-pdf')
+      .attach('file', fakeZipBomb, 'bomb.docx');
+    expect(bombRes.status).toBe(413);
+    expect(bombRes.body.code).toBe('ARCHIVE_BOMB_DETECTED');
+
+    // RFC 9116 security.txt & anonymous tool satisfaction telemetry
+    const secTxt = await request(app).get('/.well-known/security.txt');
+    expect(secTxt.status).toBe(200);
+    expect(secTxt.text).toContain('Contact:');
+
+    const fbRes = await request(app)
+      .post('/api/feedback')
+      .send({ tool: 'compress', rating: 'up' });
+    expect(fbRes.status).toBe(204);
   });
 });

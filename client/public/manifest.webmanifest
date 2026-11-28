@@ -1,0 +1,17 @@
+{
+  "name": "PDFly — 30 Free Online PDF Tools",
+  "short_name": "PDFly",
+  "description": "Edit PDF text in place, compress to exact KB, convert Word/Excel/PPT, OCR, sign and protect PDFs with zero watermarks.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f7fb",
+  "theme_color": "#6c5ce7",
+  "icons": [
+    {
+      "src": "/hero-mascot.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

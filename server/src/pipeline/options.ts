@@ -178,7 +178,9 @@ export const htmlToPdfSchema = z.object({
 });
 
 export const ocrPdfSchema = z.object({
-  lang: z.enum(['eng', 'hin', 'spa', 'fra', 'deu']).default('eng'),
+  lang: z
+    .enum(['eng', 'hin', 'guj', 'mar', 'tam', 'tel', 'ben', 'spa', 'fra', 'deu'])
+    .default('eng'),
   outputFormat: z.enum(['pdf', 'txt']).default('pdf'),
 });
 

@@ -1,7 +1,7 @@
 import { getSessionToken } from './authApi';
-import type { ProcessResult, ToolConfig, ToolOptions } from './types';
+import type { JobStage, ProcessResult, ToolConfig, ToolOptions } from './types';
 
-const POLL_INTERVAL_MS = 900;
+const POLL_INTERVAL_MS = 800;
 const JOB_TIMEOUT_MS = 5 * 60 * 1000;
 
 type JobStatus = 'queued' | 'processing' | 'completed' | 'failed';
@@ -45,7 +45,9 @@ export async function processFiles(
   tool: ToolConfig,
   files: File[],
   options: ToolOptions,
+  onStage?: (stage: JobStage) => void,
 ): Promise<ProcessResult> {
+  onStage?.('uploading');
   const form = new FormData();
   form.append('tool', tool.id);
   files.forEach((file) => form.append('files', file));
@@ -69,6 +71,7 @@ export async function processFiles(
     throw new Error('The server returned an invalid job. Please try again.');
   }
 
+  onStage?.('queued');
   const started = Date.now();
   let outputName = tool.outputName;
 
@@ -87,10 +90,14 @@ export async function processFiles(
     }
 
     const job = (await statusResponse.json()) as JobResponse;
+    if (job.status === 'processing') {
+      onStage?.('processing');
+    }
     if (job.status === 'failed') {
       throw new Error(job.error?.message ?? 'Processing failed. Please try again.');
     }
     if (job.status === 'completed') {
+      onStage?.('downloading');
       outputName = job.output?.name ?? outputName;
       const download = await fetch(`/api/jobs/${created.job.id}/download`, {
         headers: { 'x-job-token': created.ownerToken },
@@ -105,6 +112,8 @@ export async function processFiles(
         blob: await download.blob(),
         filename: filenameFromHeader(download.headers.get('content-disposition'), outputName),
         headers: download.headers,
+        jobId: created.job.id,
+        ownerToken: created.ownerToken,
       };
     }
 
@@ -112,6 +121,22 @@ export async function processFiles(
   }
 
   throw new Error('Processing took too long. Please try again with a smaller file.');
+}
+
+export async function deleteRemoteJob(jobId: string, ownerToken: string): Promise<boolean> {
+  const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'DELETE',
+    headers: { 'x-job-token': ownerToken },
+  });
+  return response.ok || response.status === 404;
+}
+
+export async function submitToolFeedback(tool: string, rating: 'up' | 'down'): Promise<void> {
+  await fetch('/api/feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool, rating }),
+  }).catch(() => undefined);
 }
 
 export function formatBytes(bytes: number): string {

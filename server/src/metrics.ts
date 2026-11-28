@@ -118,6 +118,7 @@ const jobsCompleted = new Counter();
 const jobsFailed = new Counter();
 const jobDuration = new Histogram(DURATION_BUCKETS_MS);
 const scans = new Counter();
+const toolFeedback = new Counter();
 const uploadBytes = new Counter();
 const memoryRssBytes = new Gauge();
 const syncJobsActive = new Gauge();
@@ -166,6 +167,10 @@ export function recordScan(result: 'clean' | 'infected' | 'unavailable'): void {
   scans.inc({ result });
 }
 
+export function recordFeedback(tool: string, rating: 'up' | 'down'): void {
+  toolFeedback.inc({ tool, rating });
+}
+
 export function setRuntimeGauges(values: RuntimeGauges): void {
   memoryRssBytes.set(values.memoryRssBytes);
   syncJobsActive.set(values.syncJobsActive);
@@ -183,6 +188,7 @@ export function renderMetrics(): string {
     jobsFailed.collect('pdfly_jobs_failed_total', 'Jobs failed by tool.'),
     jobDuration.collect('pdfly_job_duration_ms', 'Job duration in milliseconds.'),
     scans.collect('pdfly_scans_total', 'Malware scan results.'),
+    toolFeedback.collect('pdfly_tool_feedback_total', 'User satisfaction feedback by tool and rating.'),
     uploadBytes.collect('pdfly_upload_bytes_total', 'Uploaded body bytes.'),
     memoryRssBytes.collect('pdfly_memory_rss_bytes', 'Process resident set size in bytes.'),
     syncJobsActive.collect('pdfly_sync_jobs_active', 'Active synchronous PDF jobs.'),
@@ -204,6 +210,7 @@ export function resetMetrics(): void {
   jobsFailed.clear();
   jobDuration.clear();
   scans.clear();
+  toolFeedback.clear();
   uploadBytes.clear();
   memoryRssBytes.clear();
   syncJobsActive.clear();

@@ -84,14 +84,18 @@ export type ToolOptions = {
   redactEmails?: boolean;
   redactPhones?: boolean;
   redactDigits?: boolean;
-  lang?: 'eng' | 'hin' | 'spa' | 'fra' | 'deu';
+  lang?: 'eng' | 'hin' | 'guj' | 'mar' | 'tam' | 'tel' | 'ben' | 'spa' | 'fra' | 'deu';
   outputFormat?: 'pdf' | 'txt';
 };
+
+export type JobStage = 'uploading' | 'queued' | 'processing' | 'downloading';
 
 export type ProcessResult = {
   blob: Blob;
   filename: string;
   headers: Headers;
+  jobId?: string;
+  ownerToken?: string;
 };
 
 export type ToolConfig = {

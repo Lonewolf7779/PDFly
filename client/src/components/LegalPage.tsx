@@ -56,10 +56,22 @@ export function LegalPage({
               </a>
               .
             </p>
-            <h2>4. Security</h2>
+            <h2>4. India DPDP Act (2023) &amp; EEA/UK GDPR Rights</h2>
             <p>
-              Connections are encrypted over HTTPS/TLS in production, file types are verified by
-              magic bytes, and per-job download links are protected by cryptographic owner tokens.
+              In accordance with India’s <strong>Digital Personal Data Protection Act (DPDP Act, 2023)</strong>{' '}
+              and the <strong>EU/UK General Data Protection Regulation (GDPR)</strong>:
+            </p>
+            <ul>
+              <li><strong>Purpose Limitation &amp; Data Minimization:</strong> Documents are processed strictly to deliver your requested PDF output, with zero file names or contents logged in application telemetry.</li>
+              <li><strong>Immediate Right to Erasure:</strong> Every completed job includes a one-click <em>&ldquo;Delete from server now&rdquo;</em> button that wipes your output immediately before the automatic 30–60 minute TTL.</li>
+              <li><strong>Consent Choice:</strong> EEA, UK and Indian users can choose <em>Essential only</em> in our consent banner to enforce non-personalized advertising (<code>data-npa=&quot;1&quot;</code>).</li>
+            </ul>
+            <h2>5. Security &amp; Abuse Reporting</h2>
+            <p>
+              Connections are encrypted over HTTPS/TLS in production, file types and archive headers
+              are verified against file-bomb attacks, and per-job download links are protected by
+              cryptographic owner tokens. Report security or takedown concerns via{' '}
+              <code>/.well-known/security.txt</code> or our Contact page.
             </p>
           </article>
         )}

@@ -15,6 +15,7 @@ import PptxGenJS from 'pptxgenjs';
 import sharp from 'sharp';
 import Tesseract from 'tesseract.js';
 import { AppError } from '../errors';
+import { assertSafeZipArchive, clampCanvasDimensions, safeSharp } from '../security/guards';
 import { baseName, hasSignature, isImage } from '../utils/files';
 import {
   createPdfCanvasFactory,
@@ -415,6 +416,7 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
   const stem = baseName(file.originalname);
 
   if (lower.endsWith('.docx')) {
+    assertSafeZipArchive(file.buffer, file.originalname);
     let htmlResult;
     try {
       htmlResult = await mammoth.convertToHtml({ buffer: file.buffer });
@@ -431,6 +433,7 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
   }
 
   if (lower.endsWith('.xlsx')) {
+    assertSafeZipArchive(file.buffer, file.originalname);
     const workbook = new ExcelJS.Workbook();
     try {
       await workbook.xlsx.load(file.buffer as never);
@@ -528,7 +531,7 @@ export async function htmlToPdf(
 }
 
 export type OcrPdfOptions = {
-  lang: 'eng' | 'hin' | 'spa' | 'fra' | 'deu';
+  lang: 'eng' | 'hin' | 'guj' | 'mar' | 'tam' | 'tel' | 'ben' | 'spa' | 'fra' | 'deu';
   outputFormat: 'pdf' | 'txt';
 };
 
@@ -540,11 +543,15 @@ export async function ocrPdf(
   const pageImages: { png: Buffer; widthPt: number; heightPt: number }[] = [];
 
   if (isImage(file.buffer)) {
-    const meta = await sharp(file.buffer).metadata();
+    const meta = await safeSharp(file.buffer).metadata();
     const w = meta.width ?? 600;
     const h = meta.height ?? 800;
+    const clamped = clampCanvasDimensions(w, h);
     pageImages.push({
-      png: await sharp(file.buffer).png().toBuffer(),
+      png: await safeSharp(file.buffer)
+        .resize({ width: clamped.width, height: clamped.height, fit: 'inside', withoutEnlargement: true })
+        .png()
+        .toBuffer(),
       widthPt: w * 0.75,
       heightPt: h * 0.75,
     });

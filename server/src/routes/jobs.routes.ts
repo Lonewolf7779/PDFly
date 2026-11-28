@@ -13,6 +13,7 @@ import { AppError } from '../errors';
 import { logger, serializeError } from '../logger';
 import {
   createJob,
+  deleteJobNow,
   getJobDownload,
   getPublicJob,
 } from '../pipeline';
@@ -126,5 +127,15 @@ jobsRouter.get(
       res.destroy(error);
     });
     stream.pipe(res);
+  }),
+);
+
+jobsRouter.delete(
+  '/:id',
+  statusLimiter,
+  asyncHandler(async (req, res) => {
+    const deleted = await deleteJobNow(jobIdParam(req.params.id), req.header('x-job-token'));
+    if (!deleted) throw new AppError('Job not found or already deleted.', 404, 'JOB_NOT_FOUND');
+    res.status(204).end();
   }),
 );

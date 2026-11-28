@@ -812,6 +812,11 @@ export function ToolOptions({ tool, options, onChange }: Props) {
             >
               <option value="eng">English</option>
               <option value="hin">Hindi (हिन्दी)</option>
+              <option value="guj">Gujarati (ગુજરાતી)</option>
+              <option value="mar">Marathi (मराठी)</option>
+              <option value="tam">Tamil (தமிழ்)</option>
+              <option value="tel">Telugu (తెలుగు)</option>
+              <option value="ben">Bengali (বাংলা)</option>
               <option value="spa">Spanish (Español)</option>
               <option value="fra">French (Français)</option>
               <option value="deu">German (Deutsch)</option>
