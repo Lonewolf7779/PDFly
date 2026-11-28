@@ -1,25 +1,14 @@
 # PDFly
 
-A self-hostable PDF SaaS platform with **13 tools**:
+A self-hostable, SEO-ready PDF SaaS platform with **30 tools** and a **Sejda-class In-Place PDF Editor**:
 
-- **Edit PDF** — visual editor with text, whiteout/eraser, highlights, shapes, freehand, arrows, images, zoom, undo/redo, page organization (reorder, rotate, duplicate, delete, insert blank, crop), form-field filling and Unicode rendering
-- **Sign PDF** — draw, type or upload a transparent ink signature and stamp/resize it on any page
-- **Merge PDF** — combine PDFs in any order
-- **Split PDF** — extract every page or custom page ranges into a ZIP of PDFs
-- **Remove Pages** — delete unwanted pages and download one clean PDF
-- **Extract Pages** — pull specific pages in custom order into a single PDF
-- **Compress PDF** — re-encode embedded images (`light` / `balanced` / `strong` / `extreme`) or hit an **exact Target KB limit** (e.g. under 200 KB)
-- **Flatten & Grayscale PDF** — lock interactive form fields or convert pages into read-only / grayscale PDFs
-- **Rotate PDF** — rotate all pages or selected pages by 90°/180°/270°
-- **Watermark PDF** — stamp diagonal, centered, header/footer or tiled text watermarks with custom opacity and color
-- **Page Numbers** — add formatted header/footer numbering (`Page 1 of N`, `1 / N`, etc.)
-- **PDF to JPG / PNG** — render PDF pages as high-resolution JPG or PNG images
-- **JPG to PDF** — JPG, PNG and WebP to a single PDF with page-size controls
+- **Edit & Sign (5):** **Edit PDF** *(hover & click existing PDF text to edit in place, global Find & Replace, clickable `/Link` annotations, forms, stamps, shapes, whiteout, sticky notes, zoom, undo/redo, Unicode fallback)*, **Sign PDF** *(draw, type or upload ink signatures with auto background removal)*, **Page Numbers**, **Header & Footer / Bates**, **Crop PDF**
+- **Convert (8):** **PDF to Word (`.docx`)**, **PDF to Excel (`.xlsx`)**, **PDF to PowerPoint (`.pptx`)**, **Word / Excel / CSV / TXT to PDF**, **PDF to JPG / PNG**, **JPG to PDF**, **HTML to PDF**, **PDF to Text**
+- **Organize (6):** **Merge PDF**, **Split PDF**, **Organize PDF** *(custom order, reverse & blank separators)*, **Remove Pages**, **Extract Pages**, **Rotate PDF**
+- **Optimize & OCR (5):** **Compress PDF** *(`light` / `balanced` / `strong` / `extreme` + exact **Target KB** limit)*, **OCR PDF** *(`tesseract.js` searchable PDF & text in 5 languages)*, **Compare PDF** *(page-by-page diff report)*, **Repair PDF**, **PDF to PDF/A** *(ISO 19005-1 XMP archival)*
+- **PDF Security (6):** **Protect PDF** *(128-bit Standard PDF encryption)*, **Unlock PDF** *(40/128/AES-256 decryption)*, **Redact PDF** *(permanent text-stream destruction + email/phone/ID pattern redaction)*, **Watermark PDF**, **Flatten & Grayscale**, **Edit / Strip Metadata**
 
-The batch/document tools run through an **async job pipeline**: the web tier stores uploads, enqueues a
-job, and returns a job ID; a separate worker processes it and writes the result to storage. Completed PDF
-outputs can be chained directly into the next tool in one click without re-uploading. The visual editor
-uses fast render/apply endpoints.
+All batch/document tools run through an **async job pipeline** (`POST /api/jobs` → worker → storage) as well as synchronous compatibility endpoints, with one-click post-processing tool chaining, 30 dedicated SEO URLs (`/merge-pdf`, `/pdf-to-word`, etc.), `/sitemap.xml`, `/robots.txt`, `/ads.txt`, and optional Google AdSense monetization (`ADSENSE_PUBLISHER_ID`).
 
 No signup, no watermarks, no database. Jobs are anonymous and protected by a per-job owner token.
 Inputs are deleted as soon as processing finishes; outputs are deleted after the configured

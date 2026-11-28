@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "A PDF SaaS foundation with six tools, async workers, Redis queues and S3-compatible storage.",
+  "description": "A 30-tool PDF SaaS platform with Sejda-class in-place editor, Office/OCR conversions, async workers, Redis queues and S3 storage.",
   "workspaces": [
     "server",
     "client"

@@ -446,10 +446,10 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
       [StandardFonts.HelveticaBold, boldFont],
     ]);
 
-    workbook.eachSheet((sheet) => {
+    for (const sheet of workbook.worksheets) {
       let page = doc.addPage([841.89, 595.28]); // Landscape A4 for spreadsheets
       let y = 555;
-      void drawSafeText(page, doc, fonts, `Sheet: ${sheet.name}`, 36, y, {
+      await drawSafeText(page, doc, fonts, `Sheet: ${sheet.name}`, 36, y, {
         color: '#1e1b4b',
         fontSize: 14,
         font: 'helvetica',
@@ -460,7 +460,9 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
       const colCount = Math.min(10, Math.max(1, sheet.columnCount || 5));
       const colW = (841.89 - 72) / colCount;
 
-      sheet.eachRow((row, rowNumber) => {
+      for (let rowNumber = 1; rowNumber <= sheet.rowCount; rowNumber += 1) {
+        const row = sheet.getRow(rowNumber);
+        if (!row.hasValues) continue;
         if (y < 44) {
           page = doc.addPage([841.89, 595.28]);
           y = 555;
@@ -471,7 +473,7 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
         for (let c = 1; c <= colCount; c += 1) {
           const val = row.getCell(c).text?.trim() ?? '';
           if (!val) continue;
-          void drawSafeText(page, doc, fonts, val.slice(0, 36), 40 + (c - 1) * colW, y, {
+          await drawSafeText(page, doc, fonts, val.slice(0, 36), 40 + (c - 1) * colW, y, {
             color: '#0f172a',
             fontSize: 9.5,
             font: 'helvetica',
@@ -480,8 +482,8 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
           });
         }
         y -= 17;
-      });
-    });
+      }
+    }
 
     if (doc.getPageCount() === 0) doc.addPage([595.28, 841.89]);
     doc.setProducer('PDFly');
