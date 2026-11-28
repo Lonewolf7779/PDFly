@@ -1,0 +1,33 @@
+{
+  "name": "pdfly",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A PDF SaaS foundation with six tools, async workers, Redis queues and S3-compatible storage.",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:dev -w server\" \"npm:dev -w client\"",
+    "dev:worker": "npm run dev:worker -w server",
+    "build": "npm run build -w server && npm run build -w client",
+    "start": "npm run start -w server",
+    "worker": "npm run worker -w server",
+    "test": "npm test -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w client",
+    "lint": "eslint client/src server/src"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "concurrently": "^9.2.1",
+    "eslint": "^9.39.1",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "globals": "^16.5.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.48.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

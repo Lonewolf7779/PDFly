@@ -1,0 +1,145 @@
+services:
+  - type: web
+    name: pdfly
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3001
+      - key: TRUST_PROXY
+        value: 1
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: MAX_FILE_SIZE_MB
+        value: 30
+      - key: MAX_FILES
+        value: 20
+      - key: MAX_TOTAL_UPLOAD_MB
+        value: 200
+      - key: RATE_LIMIT_MAX
+        value: 40
+      - key: JOB_CREATE_RATE_LIMIT_MAX
+        value: 30
+      - key: JOB_STATUS_RATE_LIMIT_MAX
+        value: 600
+      - key: QUEUE_DRIVER
+        value: redis
+      - key: WORKER_INLINE
+        value: 'false'
+      - key: WORKER_CONCURRENCY
+        value: 2
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: pdfly-redis
+          property: connectionString
+      - key: STORAGE_DRIVER
+        value: s3
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_FORCE_PATH_STYLE
+        value: 'false'
+      - key: CLAMAV_HOST
+        sync: false
+      - key: CLAMAV_PORT
+        value: 3310
+      - key: CLAMAV_REQUIRED
+        sync: false
+      - key: CLAMAV_TIMEOUT_MS
+        value: 30000
+      - key: REQUIRE_DURABLE_INFRA
+        value: 'true'
+      - key: JOB_TTL_MIN
+        value: 60
+      - key: MAX_CONCURRENT_JOBS
+        value: 2
+      - key: MAX_QUEUED_JOBS
+        value: 20
+      - key: REQUEST_TIMEOUT_MS
+        value: 120000
+      - key: SHUTDOWN_TIMEOUT_MS
+        value: 15000
+      - key: METRICS_ENABLED
+        value: 'true'
+      - key: METRICS_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_SESSION_TTL_HOURS
+        value: 168
+      - key: FREE_MONTHLY_JOB_QUOTA
+        value: 100
+      - key: FREE_MONTHLY_BYTES_QUOTA_MB
+        value: 1000
+      - key: REQUIRE_AUTH_FOR_JOBS
+        value: 'false'
+
+  - type: worker
+    name: pdfly-worker
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerCommand: node server/dist/worker.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MAX_FILE_SIZE_MB
+        value: 30
+      - key: MAX_FILES
+        value: 20
+      - key: MAX_TOTAL_UPLOAD_MB
+        value: 200
+      - key: QUEUE_DRIVER
+        value: redis
+      - key: WORKER_INLINE
+        value: 'false'
+      - key: WORKER_CONCURRENCY
+        value: 2
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: pdfly-redis
+          property: connectionString
+      - key: STORAGE_DRIVER
+        value: s3
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_FORCE_PATH_STYLE
+        value: 'false'
+      - key: REQUIRE_DURABLE_INFRA
+        value: 'true'
+      - key: JOB_TTL_MIN
+        value: 60
+      - key: CLEANUP_INTERVAL_MIN
+        value: 10
+      - key: SHUTDOWN_TIMEOUT_MS
+        value: 15000
+
+  - type: redis
+    name: pdfly-redis
+    plan: starter
+    region: oregon
+    maxmemoryPolicy: noeviction
+    ipAllowList: []

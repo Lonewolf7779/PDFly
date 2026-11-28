@@ -1,0 +1,110 @@
+import {
+  Combine,
+  FileArchive,
+  Images,
+  PenTool,
+  RotateCw,
+  Scissors,
+  type LucideIcon,
+} from 'lucide-react';
+import type { ToolConfig, ToolId, ToolOptions } from './types';
+
+type ToolDefinition = ToolConfig & { icon: LucideIcon; defaults: ToolOptions };
+
+export const TOOLS: ToolDefinition[] = [
+  {
+    id: 'edit',
+    name: 'Edit PDF',
+    shortName: 'Edit',
+    description: 'Annotate, reorganize pages, fill fields and sign.',
+    detail: 'Open the visual editor to annotate pages, reorder them, fill fields and sign.',
+    icon: PenTool,
+    accept: '.pdf,application/pdf',
+    multiple: false,
+    endpoint: 'edit',
+    outputName: 'edited.pdf',
+    accent: 'violet',
+    defaults: {},
+  },
+  {
+    id: 'merge',
+    name: 'Merge PDF',
+    shortName: 'Merge',
+    description: 'Combine PDFs in the order you want with one click.',
+    detail: 'Drag your PDFs into order, then download one combined document.',
+    icon: Combine,
+    accept: '.pdf,application/pdf',
+    multiple: true,
+    endpoint: 'merge',
+    outputName: 'merged.pdf',
+    accent: 'indigo',
+    defaults: {},
+  },
+  {
+    id: 'split',
+    name: 'Split PDF',
+    shortName: 'Split',
+    description: 'Extract single pages or page ranges into separate PDFs.',
+    detail: 'Choose every page as its own file or define custom page ranges.',
+    icon: Scissors,
+    accept: '.pdf,application/pdf',
+    multiple: false,
+    endpoint: 'split',
+    outputName: 'split-pages.zip',
+    accent: 'rose',
+    defaults: { mode: 'pages', selection: '' },
+  },
+  {
+    id: 'compress',
+    name: 'Compress PDF',
+    shortName: 'Compress',
+    description: 'Shrink file size while keeping your document readable.',
+    detail: 'Pick a compression level and download a lighter version.',
+    icon: FileArchive,
+    accept: '.pdf,application/pdf',
+    multiple: false,
+    endpoint: 'compress',
+    outputName: 'compressed.pdf',
+    accent: 'amber',
+    defaults: { level: 'balanced' },
+  },
+  {
+    id: 'rotate',
+    name: 'Rotate PDF',
+    shortName: 'Rotate',
+    description: 'Turn all pages or just the ones you choose.',
+    detail: 'Rotate clockwise by 90°, 180° or 270° and save a new PDF.',
+    icon: RotateCw,
+    accept: '.pdf,application/pdf',
+    multiple: false,
+    endpoint: 'rotate',
+    outputName: 'rotated.pdf',
+    accent: 'sky',
+    defaults: { degrees: 90, selection: '' },
+  },
+  {
+    id: 'images-to-pdf',
+    name: 'Images to PDF',
+    shortName: 'Images to PDF',
+    description: 'Turn JPG, PNG and WebP images into one PDF.',
+    detail: 'Set page size, orientation and image quality before converting.',
+    icon: Images,
+    accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp',
+    multiple: true,
+    endpoint: 'images-to-pdf',
+    outputName: 'images.pdf',
+    accent: 'emerald',
+    defaults: {
+      pageSize: 'a4',
+      orientation: 'auto',
+      margin: 24,
+      quality: 85,
+    },
+  },
+];
+
+export function getTool(id: ToolId): ToolDefinition {
+  const tool = TOOLS.find((item) => item.id === id);
+  if (!tool) throw new Error(`Unknown tool: ${id}`);
+  return tool;
+}
