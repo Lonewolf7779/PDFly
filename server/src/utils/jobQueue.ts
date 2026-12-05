@@ -1,3 +1,4 @@
+import { config } from '../config';
 import { AppError } from '../errors';
 import { logger, serializeError } from '../logger';
 
@@ -39,8 +40,20 @@ export class JobQueue {
     }
 
     const started = process.hrtime.bigint();
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const result = await job();
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new AppError(
+              'Processing timed out on this file. Try splitting or processing smaller batches.',
+              408,
+              'JOB_TIMEOUT',
+            ),
+          );
+        }, config.jobTimeoutMs);
+      });
+      const result = await Promise.race([job(), timeoutPromise]);
       logger.info('job.complete', {
         job: name,
         waitMs,
@@ -52,10 +65,12 @@ export class JobQueue {
         job: name,
         waitMs,
         durationMs: Math.round(Number(process.hrtime.bigint() - started) / 1e6),
+        errorCode: error instanceof AppError ? error.code : 'INTERNAL_ERROR',
         error: serializeError(error),
       });
       throw error;
     } finally {
+      if (timer) clearTimeout(timer);
       this.release();
     }
   }

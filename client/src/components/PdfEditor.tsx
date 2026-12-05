@@ -31,6 +31,7 @@ import {
   Replace,
   RotateCw,
   Search,
+  ShieldAlert,
   Square,
   Stamp,
   Strikethrough,
@@ -42,19 +43,66 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { applyEditorChanges, blankPageImage, renderEditorPages } from '../editorApi';
+import {
+  applyEditorChanges,
+  getEditorNetworkTelemetry,
+  preflightEditorDocument,
+  resetEditorNetworkTelemetry,
+  type EditorNetworkTelemetry,
+} from '../editorApi';
 import type {
   Annotation,
   Crop as CropBox,
+  DocumentPreflight,
   EditorTool,
   EditOperations,
-  PageSpec,
+  ExistingTextBlock,
+  FormField,
   Point,
   RenderedPage,
   Signature,
 } from '../editorTypes';
+import {
+  createEditorDocumentFingerprint,
+  createEditorDocumentState,
+  createEditorHistory,
+  createEditorIdFactory,
+  createEditorSnapshot,
+  pushEditorHistory,
+  redoEditorCommand,
+  rotateAnnotation90CW,
+  toEditorExportOperations,
+  transformAnnotationsForPageCrop,
+  undoEditorCommand,
+  type EditorDocumentState,
+  type EditorHistory,
+} from '../editorState';
+import {
+  createEditorExportCacheKey,
+  createEditorExportController,
+} from '../editorExportCache';
+import {
+  BrowserPdfSession,
+  type EngineTelemetry,
+  type RenderPriority,
+} from '../pdf/browserPdfEngine';
+import { composeViewCrops, rotateViewRect90CW } from '../pdf/coordinates';
 import { EditorCanvas } from './EditorCanvas';
 import { SignatureModal } from './SignatureModal';
+
+type EditorDebugHandle = {
+  firstVisiblePageMs: number | null;
+  editorInteractiveMs: number | null;
+  lastPageRenderDurationMs: number | null;
+  getEngineTelemetry: () => EngineTelemetry | null;
+  getNetworkTelemetry: () => EditorNetworkTelemetry;
+};
+
+declare global {
+  interface Window {
+    __PDFLY_EDITOR_TELEMETRY__?: EditorDebugHandle;
+  }
+}
 
 type RibbonGroup =
   | 'text'
@@ -88,7 +136,7 @@ const RIBBON_GROUPS: {
   },
   { id: 'images', label: 'Images', defaultTool: 'image', tools: ['image'], icon: ImagePlus },
   { id: 'sign', label: 'Sign', defaultTool: 'sign', tools: ['sign'], icon: PenTool },
-  { id: 'whiteout', label: 'Whiteout', defaultTool: 'whiteout', tools: ['whiteout', 'redact'], icon: Eraser },
+  { id: 'whiteout', label: 'Whiteout', defaultTool: 'whiteout', tools: ['whiteout'], icon: Eraser },
   {
     id: 'annotate',
     label: 'Annotate',
@@ -127,90 +175,167 @@ const STAMP_PRESETS = [
   { label: 'URGENT', color: '#ea580c' },
 ];
 
-const uid = () => `a-${Math.random().toString(36).slice(2, 10)}`;
-
 const FULL_CROP: CropBox = { x: 0, y: 0, width: 1, height: 1 };
-
-function toSpec(page: RenderedPage): PageSpec {
-  if (page.source === null) {
-    return {
-      id: page.id,
-      source: null,
-      width: page.pageWidthPt,
-      height: page.pageHeightPt,
-      rotation: page.rotation,
-    };
-  }
-  const spec: PageSpec = { id: page.id, source: page.source };
-  if (page.crop) spec.crop = page.crop;
-  if (page.rotation) spec.rotation = page.rotation;
-  return spec;
-}
-
-function cropPoint(point: Point, from: CropBox, to: CropBox): Point {
-  return {
-    x: (from.x + point.x * from.width - to.x) / to.width,
-    y: (from.y + point.y * from.height - to.y) / to.height,
-  };
-}
-
-function cropSize(size: number, from: CropBox, to: CropBox): number {
-  return (size * from.width) / to.width;
-}
-
-function cropHeight(size: number, from: CropBox, to: CropBox): number {
-  return (size * from.height) / to.height;
-}
-
-function transformAnnotation(annotation: Annotation, from: CropBox, to: CropBox): Annotation {
-  if (annotation.type === 'pen') {
-    return { ...annotation, points: annotation.points.map((point) => cropPoint(point, from, to)) };
-  }
-  if (annotation.type === 'arrow' || annotation.type === 'line') {
-    const start = cropPoint({ x: annotation.x1, y: annotation.y1 }, from, to);
-    const end = cropPoint({ x: annotation.x2, y: annotation.y2 }, from, to);
-    return { ...annotation, x1: start.x, y1: start.y, x2: end.x, y2: end.y };
-  }
-  if (annotation.type === 'text' || annotation.type === 'symbol') {
-    return { ...annotation, ...cropPoint({ x: annotation.x, y: annotation.y }, from, to) };
-  }
-  return {
-    ...annotation,
-    ...cropPoint({ x: annotation.x, y: annotation.y }, from, to),
-    width: cropSize(annotation.width, from, to),
-    height: cropHeight(annotation.height, from, to),
-  };
-}
-
-function transformPageAnnotations(
-  annotations: Annotation[],
-  pageId: string,
-  from: CropBox,
-  to: CropBox,
-): Annotation[] {
-  return annotations.map((annotation) =>
-    annotation.pageId === pageId ? transformAnnotation(annotation, from, to) : annotation,
-  );
-}
+const LAYOUT_SCALE = 1.6;
 
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function LazyPageThumbnail({
+  page,
+  pageNumber,
+  pdfSession,
+  scrollContainer,
+  onSelect,
+}: {
+  page: RenderedPage;
+  pageNumber: number;
+  pdfSession: BrowserPdfSession | null;
+  scrollContainer: HTMLElement | null;
+  onSelect: () => void;
+}) {
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [nearViewport, setNearViewport] = useState(pageNumber <= 6);
+  const [thumbState, setThumbState] = useState<{ key: string; url: string } | null>(null);
+
+  const cropKey = page.crop
+    ? `${page.crop.x.toFixed(3)},${page.crop.y.toFixed(3)},${page.crop.width.toFixed(3)},${page.crop.height.toFixed(3)}`
+    : 'full';
+  const thumbKey = `${page.source}:${page.rotation ?? 0}:${cropKey}`;
+  const thumbUrl = thumbState && thumbState.key === thumbKey ? thumbState.url : null;
+
+  useEffect(() => {
+    const el = btnRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setNearViewport(true);
+          }
+        }
+      },
+      {
+        root: scrollContainer,
+        rootMargin: '180px 0px',
+        threshold: 0.01,
+      },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollContainer]);
+
+  useEffect(() => {
+    if (!pdfSession || page.source === null || !nearViewport) return;
+    let cancelled = false;
+    const requestedKey = thumbKey;
+    void pdfSession
+      .renderThumbnail(page.source, page.rotation ?? 0, page.crop)
+      .then((url) => {
+        if (!cancelled) setThumbState({ key: requestedKey, url });
+      })
+      .catch(() => {
+        if (!cancelled) setThumbState(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfSession, thumbKey, nearViewport]);
+
+  const aspectRatio = `${Math.max(1, Math.round(page.pageWidthPt))} / ${Math.max(1, Math.round(page.pageHeightPt))}`;
+
+  return (
+    <button ref={btnRef} type="button" className="thumb-image" onClick={onSelect}>
+      {page.source === null ? (
+        <div className="thumb-placeholder" style={{ aspectRatio, background: '#ffffff' }}>
+          Blank
+        </div>
+      ) : thumbUrl ? (
+        <img src={thumbUrl} alt={`Page ${pageNumber}`} loading="lazy" />
+      ) : (
+        <div className="thumb-placeholder" style={{ aspectRatio }}>
+          {pageNumber}
+        </div>
+      )}
+    </button>
+  );
+}
+
+let lastDisposedSessionTelemetry: EngineTelemetry | null = null;
+
 export function PdfEditor({
   file,
   initialTool = 'text',
   onClose,
+  onOpenRedactTool,
 }: {
   file: File;
   initialTool?: EditorTool;
   onClose: () => void;
+  onOpenRedactTool?: () => void;
 }) {
-  const [pages, setPages] = useState<RenderedPage[]>([]);
-  const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
-  const [annotations, setAnnotations] = useState<Annotation[]>([]);
-  const [past, setPast] = useState<Annotation[][]>([]);
-  const [future, setFuture] = useState<Annotation[][]>([]);
+  const sourceSignature = useMemo(
+    () => `${file.name}|${file.size}|${file.lastModified}`,
+    [file],
+  );
+  const editorSessionId = useMemo(
+    () => `session-${sourceSignature.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}`,
+    [sourceSignature],
+  );
+  const [editorState, setEditorState] = useState<EditorDocumentState>(() =>
+    createEditorDocumentState({ sessionId: editorSessionId, sourceSignature }),
+  );
+  const editorStateRef = useRef(editorState);
+  const [history, setHistory] = useState<EditorHistory>(() => createEditorHistory());
+  const exportControllerRef = useRef<ReturnType<typeof createEditorExportController> | null>(null);
+  if (exportControllerRef.current === null) {
+    exportControllerRef.current = createEditorExportController();
+  }
+  const idFactoryRef = useRef(createEditorIdFactory(sourceSignature));
+
+  const pages = editorState.pages;
+  const annotations = editorState.objects;
+  const selectedPageId = editorState.selectedPageId;
+  const selectedAnnotationId = editorState.selectedObjectId;
+
+  const setPages = useCallback(
+    (next: RenderedPage[] | ((current: RenderedPage[]) => RenderedPage[])) => {
+      setEditorState((current) => ({
+        ...current,
+        pages: typeof next === 'function' ? next(current.pages) : next,
+        revision: current.revision + 1,
+      }));
+    },
+    [],
+  );
+
+  const setAnnotations = useCallback(
+    (next: Annotation[] | ((current: Annotation[]) => Annotation[])) => {
+      setEditorState((current) => ({
+        ...current,
+        objects: typeof next === 'function' ? next(current.objects) : next,
+        revision: current.revision + 1,
+      }));
+    },
+    [],
+  );
+
+  const setSelectedPageId = useCallback((next: string | null) => {
+    setEditorState((current) => ({ ...current, selectedPageId: next }));
+  }, []);
+
+  const setSelectedAnnotationId = useCallback((next: string | null) => {
+    setEditorState((current) => ({ ...current, selectedObjectId: next }));
+  }, []);
+
+  const uid = useCallback(() => idFactoryRef.current.next('a'), []);
+
+  const [pdfSession, setPdfSession] = useState<BrowserPdfSession | null>(null);
 
   const [tool, setTool] = useState<EditorTool>(initialTool);
   const [color, setColor] = useState(COLORS[0]);
@@ -232,117 +357,273 @@ export function PdfEditor({
   const [replaceNotice, setReplaceNotice] = useState('');
   const [showInspector, setShowInspector] = useState(false);
 
-  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
   const [signature, setSignature] = useState<Signature | null>(null);
   const [showSignature, setShowSignature] = useState(initialTool === 'sign');
   const [cropDraft, setCropDraft] = useState<CropBox | null>(null);
   const [busy, setBusy] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [preflight, setPreflight] = useState<DocumentPreflight | null>(null);
+
+  const [visiblePageIds, setVisiblePageIds] = useState<Set<string>>(() => new Set());
+  const [stageWidthPx, setStageWidthPx] = useState<number | undefined>(undefined);
+  const [thumbScrollEl, setThumbScrollEl] = useState<HTMLDivElement | null>(null);
 
   const dragIndex = useRef<number | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const scrollStageRef = useRef<HTMLElement | null>(null);
+  const activeSessionRef = useRef<BrowserPdfSession | null>(null);
+  const openStartMsRef = useRef<number>(0);
+  const firstVisibleRecordedRef = useRef<boolean>(false);
 
-  const pushHistory = useCallback((snapshot: Annotation[]) => {
-    setPast((prev) => [...prev.slice(-39), snapshot]);
-    setFuture([]);
-  }, []);
-
-  const undo = useCallback(() => {
-    setPast((prev) => {
-      if (prev.length === 0) return prev;
-      const previous = prev[prev.length - 1];
-      setFuture((f) => [annotations, ...f.slice(0, 39)]);
-      setAnnotations(previous);
-      setSelectedAnnotationId(null);
-      return prev.slice(0, -1);
-    });
-  }, [annotations]);
-
-  const redo = useCallback(() => {
-    setFuture((prev) => {
-      if (prev.length === 0) return prev;
-      const [next, ...rest] = prev;
-      setPast((p) => [...p.slice(-39), annotations]);
-      setAnnotations(next);
-      setSelectedAnnotationId(null);
-      return rest;
-    });
-  }, [annotations]);
-
-  const loadPages = useCallback(async (input: File, specs?: PageSpec[]) => {
-    setBusy(true);
-    setError('');
-    try {
-      const renderable = specs?.filter((spec) => spec.source !== null);
-      const rendered = await renderEditorPages(input, renderable);
-      const order: PageSpec[] = specs ?? rendered.map((page) => ({ id: page.id, source: page.source }));
-      const combined: RenderedPage[] = order.flatMap((spec) => {
-        if (spec.source === null) {
-          const width = Math.round(spec.width ?? 595);
-          const height = Math.round(spec.height ?? 842);
-          return [{
-            ...spec,
-            image: blankPageImage(width, height),
-            width: Math.round(width * 1.2),
-            height: Math.round(height * 1.2),
-            pageWidthPt: width,
-            pageHeightPt: height,
-            fields: [],
-            textBlocks: [],
-          }];
-        }
-        const match =
-          rendered.find((page) => page.id === spec.id) ??
-          rendered.find((page) => page.source === spec.source);
-        if (!match) return [];
-        const defined = Object.fromEntries(
-          Object.entries(spec).filter(([, value]) => value !== undefined),
-        ) as Partial<RenderedPage>;
-        return [{ ...match, ...defined }];
-      });
-
-      setPages(combined);
-      setSelectedPageId((current) =>
-        current && combined.some((page) => page.id === current) ? current : combined[0]?.id ?? null,
-      );
-
-      if (!specs) {
-        const seeded: Annotation[] = [];
-        combined.forEach((page) => {
-          page.fields.forEach((field) => {
-            seeded.push({
-              id: `field-${page.id}-${field.name}`,
-              type: 'field',
-              pageId: page.id,
-              x: field.x,
-              y: field.y,
-              width: field.width,
-              height: field.height,
-              value: field.value,
-              color: '#111827',
-              fontSize: 11,
-              checkbox: field.type === 'checkbox',
-              name: field.name,
-            });
-          });
-        });
-        setAnnotations(seeded);
-        setPast([]);
-        setFuture([]);
+  // Expose non-sensitive benchmark telemetry handle
+  useEffect(() => {
+    const handle: EditorDebugHandle = {
+      firstVisiblePageMs: null,
+      editorInteractiveMs: null,
+      lastPageRenderDurationMs: null,
+      getEngineTelemetry: () => activeSessionRef.current?.getTelemetry() ?? lastDisposedSessionTelemetry,
+      getNetworkTelemetry: () => getEditorNetworkTelemetry(),
+    };
+    window.__PDFLY_EDITOR_TELEMETRY__ = handle;
+    return () => {
+      if (window.__PDFLY_EDITOR_TELEMETRY__ === handle) {
+        window.__PDFLY_EDITOR_TELEMETRY__ = {
+          ...handle,
+          getEngineTelemetry: () => lastDisposedSessionTelemetry,
+        };
       }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not open this PDF for editing.');
-    } finally {
-      setBusy(false);
-    }
+    };
   }, []);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadPages(file);
-  }, [file, loadPages]);
+    editorStateRef.current = editorState;
+  }, [editorState]);
+
+  const pushHistory = useCallback(() => {
+    const snapshot = createEditorSnapshot(editorStateRef.current);
+    setHistory((current) => pushEditorHistory(current, snapshot, `rev-${snapshot.revision}`));
+  }, []);
+
+  const undo = useCallback(() => {
+    const result = undoEditorCommand(editorStateRef.current, history);
+    if (!result.changed) return;
+    setEditorState(result.state);
+    setHistory(result.history);
+  }, [history]);
+
+  const redo = useCallback(() => {
+    const result = redoEditorCommand(editorStateRef.current, history);
+    if (!result.changed) return;
+    setEditorState(result.state);
+    setHistory(result.history);
+  }, [history]);
+
+  // Browser-native PDF.js session initialization & deterministic resource disposal on file switch / unmount
+  useEffect(() => {
+    let cancelled = false;
+    let openedSession: BrowserPdfSession | null = null;
+
+    openStartMsRef.current = performance.now();
+    firstVisibleRecordedRef.current = false;
+    resetEditorNetworkTelemetry();
+
+    void (async () => {
+      try {
+        const session = await BrowserPdfSession.open(file);
+        if (cancelled) {
+          await session.dispose();
+          return;
+        }
+        openedSession = session;
+        activeSessionRef.current = session;
+        setPdfSession(session);
+
+        const initialPages: RenderedPage[] = session.geometries.map((geom, index) => {
+          const id = `page-${index + 1}`;
+          return {
+            id,
+            source: index,
+            width: Math.max(1, Math.round(geom.baseViewWidthPt * LAYOUT_SCALE)),
+            height: Math.max(1, Math.round(geom.baseViewHeightPt * LAYOUT_SCALE)),
+            pageWidthPt: geom.baseViewWidthPt,
+            pageHeightPt: geom.baseViewHeightPt,
+            fields: [],
+            textBlocks: undefined,
+          };
+        });
+
+        setPages(initialPages);
+        setSelectedPageId(initialPages[0]?.id ?? null);
+        if (initialPages[0]) {
+          setVisiblePageIds(new Set([initialPages[0].id]));
+        }
+        setBusy(false);
+
+        if (window.__PDFLY_EDITOR_TELEMETRY__) {
+          window.__PDFLY_EDITOR_TELEMETRY__.editorInteractiveMs = +(
+            performance.now() - openStartMsRef.current
+          ).toFixed(2);
+        }
+
+        // Run authoritative backend integrity preflight when within the server export page limit
+        if (session.numPages <= session.policy.serverExportMaxPages) {
+          try {
+            const loadedPreflight = await preflightEditorDocument(file);
+            if (!cancelled) {
+              setPreflight(loadedPreflight);
+              setEditorState((current) => ({ ...current, restrictions: loadedPreflight.restrictions }));
+            }
+          } catch (preflightErr) {
+            if (!cancelled) {
+              setError(
+                preflightErr instanceof Error
+                  ? preflightErr.message
+                  : 'Could not verify backend PDF integrity restrictions.',
+              );
+            }
+          }
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          setError(cause instanceof Error ? cause.message : 'Could not open this PDF for editing.');
+          setBusy(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      const toDispose = openedSession ?? activeSessionRef.current;
+      activeSessionRef.current = null;
+      // Reset per-document editor state so the next file opens from a clean slate
+      setPdfSession(null);
+      setBusy(true);
+      setError('');
+      setPreflight(null);
+      setEditorState(
+        createEditorDocumentState({ sessionId: editorSessionId, sourceSignature }),
+      );
+      setHistory(createEditorHistory());
+      exportControllerRef.current?.reset();
+      setCropDraft(null);
+      setVisiblePageIds(new Set());
+      if (toDispose) {
+        void toDispose.dispose().then(() => {
+          lastDisposedSessionTelemetry = toDispose.getTelemetry();
+        });
+      }
+    };
+  }, [file, editorSessionId, sourceSignature, setPages, setSelectedPageId]);
+
+  // Responsive container width measurement via ResizeObserver
+  useEffect(() => {
+    const stageEl = scrollStageRef.current;
+    if (!stageEl || typeof ResizeObserver === 'undefined') return;
+    const updateWidth = () => {
+      const w = stageEl.clientWidth;
+      if (w > 0) setStageWidthPx(w);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(() => updateWidth());
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+  }, [busy, showSidebar, showInspector]);
+
+  // Viewport virtualization via IntersectionObserver on the scroll stage
+  useEffect(() => {
+    if (busy || scrollMode !== 'scroll' || pages.length === 0) return;
+    const stageEl = scrollStageRef.current;
+    if (!stageEl || typeof IntersectionObserver === 'undefined') return;
+
+    const visibleSet = new Set<string>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        for (const entry of entries) {
+          const pid = (entry.target as HTMLElement).dataset.pageId;
+          if (!pid) continue;
+          if (entry.isIntersecting) {
+            if (!visibleSet.has(pid)) {
+              visibleSet.add(pid);
+              changed = true;
+            }
+          } else if (visibleSet.delete(pid)) {
+            changed = true;
+          }
+        }
+        if (changed) {
+          setVisiblePageIds(new Set(visibleSet));
+        }
+      },
+      {
+        root: stageEl,
+        rootMargin: '140px 0px',
+        threshold: 0.01,
+      },
+    );
+
+    for (const page of pages) {
+      const node = pageRefs.current[page.id];
+      if (node) observer.observe(node);
+    }
+
+    return () => observer.disconnect();
+  }, [busy, scrollMode, pages]);
+
+  const handlePageMetadataLoaded = useCallback(
+    (pageId: string, payload: { textBlocks: ExistingTextBlock[]; fields: FormField[] }) => {
+      setPages((curr) =>
+        curr.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                textBlocks: payload.textBlocks,
+                fields: payload.fields,
+              }
+            : p,
+        ),
+      );
+    },
+    [setPages],
+  );
+
+  const handlePageRenderComplete = useCallback((_pageId: string, durationMs: number) => {
+    if (window.__PDFLY_EDITOR_TELEMETRY__) {
+      window.__PDFLY_EDITOR_TELEMETRY__.lastPageRenderDurationMs = durationMs;
+      if (!firstVisibleRecordedRef.current) {
+        firstVisibleRecordedRef.current = true;
+        window.__PDFLY_EDITOR_TELEMETRY__.firstVisiblePageMs = +(
+          performance.now() - openStartMsRef.current
+        ).toFixed(2);
+      }
+    }
+  }, []);
+
+  // When user opens Find & Replace or Document Inspector, hydrate text metadata for any unextracted pages
+  useEffect(() => {
+    if ((!showFindBar && !showInspector) || !pdfSession) return;
+    let cancelled = false;
+    void (async () => {
+      for (const p of pages) {
+        if (cancelled || pdfSession.isDisposed) break;
+        if (p.source !== null && p.textBlocks === undefined) {
+          try {
+            const meta = await pdfSession.extractPageMetadata(p.source, p.id, p.rotation ?? 0, p.crop);
+            if (!cancelled) {
+              handlePageMetadataLoaded(p.id, meta);
+            }
+          } catch {
+            break;
+          }
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showFindBar, showInspector, pdfSession, pages, handlePageMetadataLoaded]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -369,7 +650,7 @@ export function PdfEditor({
 
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedAnnotationId) {
         event.preventDefault();
-        pushHistory(annotations);
+        pushHistory();
         setAnnotations((current) => current.filter((item) => item.id !== selectedAnnotationId));
         setSelectedAnnotationId(null);
       }
@@ -380,11 +661,67 @@ export function PdfEditor({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedAnnotationId, annotations, pushHistory, undo, redo]);
+  }, [
+    selectedAnnotationId,
+    annotations,
+    pushHistory,
+    undo,
+    redo,
+    setAnnotations,
+    setSelectedAnnotationId,
+  ]);
 
   const selectedPage = pages.find((page) => page.id === selectedPageId) ?? pages[0] ?? null;
   const pageIndex = Math.max(0, pages.findIndex((page) => page.id === selectedPage?.id));
   const selectedAnnotation = annotations.find((item) => item.id === selectedAnnotationId) ?? null;
+
+  const exportMaxPages = pdfSession?.policy.serverExportMaxPages ?? 60;
+  const exceedsServerExportLimit = pages.length > exportMaxPages;
+
+  // Compute virtualized render window (visible pages + configurable overscan, active page priority 0)
+  const renderWindow = useMemo(() => {
+    const map = new Map<string, { inWindow: boolean; priority: RenderPriority }>();
+    if (pages.length === 0) return map;
+
+    if (scrollMode === 'single') {
+      if (selectedPage) {
+        map.set(selectedPage.id, { inWindow: true, priority: 0 });
+      }
+      return map;
+    }
+
+    const overscan = pdfSession?.policy.overscanPages ?? 1;
+    const anchorIndices: number[] = [];
+    pages.forEach((p, idx) => {
+      if (visiblePageIds.has(p.id)) anchorIndices.push(idx);
+    });
+    if (anchorIndices.length === 0) {
+      anchorIndices.push(pageIndex);
+    }
+
+    for (const vIdx of anchorIndices) {
+      for (
+        let i = Math.max(0, vIdx - overscan);
+        i <= Math.min(pages.length - 1, vIdx + overscan);
+        i += 1
+      ) {
+        const pid = pages[i].id;
+        const prio: RenderPriority = i === vIdx ? 1 : 2;
+        const prev = map.get(pid);
+        if (!prev || prio < prev.priority) {
+          map.set(pid, { inWindow: true, priority: prio });
+        }
+      }
+    }
+
+    if (selectedPage && map.has(selectedPage.id)) {
+      map.set(selectedPage.id, { inWindow: true, priority: 0 });
+    } else if (selectedPage && visiblePageIds.size === 0) {
+      map.set(selectedPage.id, { inWindow: true, priority: 0 });
+    }
+
+    return map;
+  }, [pages, scrollMode, selectedPage, visiblePageIds, pageIndex, pdfSession]);
 
   const activeGroup = useMemo(
     () => RIBBON_GROUPS.find((g) => g.tools.includes(tool))?.id ?? 'text',
@@ -481,9 +818,11 @@ export function PdfEditor({
     });
 
     if (replacements > 0) {
-      pushHistory(annotations);
+      pushHistory();
       setAnnotations([...updatedExisting, ...newlyMasked]);
-      setReplaceNotice(`Replaced ${replacements} match${replacements === 1 ? '' : 'es'}.`);
+      setReplaceNotice(
+        `Applied visual mask & overlay on ${replacements} match${replacements === 1 ? '' : 'es'} (original PDF stream text remains selectable).`,
+      );
     } else {
       setReplaceNotice('No matching text found.');
     }
@@ -498,14 +837,14 @@ export function PdfEditor({
   }
 
   function addAnnotation(annotation: Annotation, keepTool = false) {
-    pushHistory(annotations);
+    pushHistory();
     setAnnotations((current) => [...current, annotation]);
     setSelectedAnnotationId(annotation.id);
     if (!keepTool) setTool('select');
   }
 
   function updateAnnotation(id: string, patch: Record<string, unknown>, recordHistory = false) {
-    if (recordHistory) pushHistory(annotations);
+    if (recordHistory) pushHistory();
     setAnnotations((current) =>
       current.map((annotation) =>
         annotation.id === id ? ({ ...annotation, ...patch } as Annotation) : annotation,
@@ -514,7 +853,7 @@ export function PdfEditor({
   }
 
   function deleteAnnotation(id: string) {
-    pushHistory(annotations);
+    pushHistory();
     setAnnotations((current) => current.filter((item) => item.id !== id));
     if (selectedAnnotationId === id) setSelectedAnnotationId(null);
   }
@@ -530,7 +869,7 @@ export function PdfEditor({
         ...(selectedAnnotation.type === 'text' ? { mask: undefined, sourceTextId: undefined } : {}),
       }));
     if (clones.length === 0) return;
-    pushHistory(annotations);
+    pushHistory();
     setAnnotations((curr) => [...curr, ...clones]);
   }
 
@@ -678,69 +1017,122 @@ export function PdfEditor({
   }
 
   function applyCrop() {
-    if (!cropDraft || !selectedPage) return;
+    if (!cropDraft || !selectedPage || !pdfSession) return;
     if (selectedPage.source === null) {
       setError('Blank pages cannot be cropped.');
       setCropDraft(null);
       return;
     }
     const current = selectedPage.crop ?? FULL_CROP;
-    const next: CropBox = {
-      x: current.x + cropDraft.x * current.width,
-      y: current.y + cropDraft.y * current.height,
-      width: cropDraft.width * current.width,
-      height: cropDraft.height * current.height,
-    };
-    const updated = pages.map((page) => (page.id === selectedPage.id ? { ...page, crop: next } : page));
-    pushHistory(annotations);
-    setAnnotations((items) => transformPageAnnotations(items, selectedPage.id, current, next));
-    setPages(updated);
+    const next = composeViewCrops(selectedPage.crop, cropDraft);
+    const layout = pdfSession.computePageLayout(selectedPage.source, selectedPage.rotation ?? 0, next);
+
+    pushHistory();
+    setAnnotations((items) => transformAnnotationsForPageCrop(items, selectedPage.id, current, next));
+    setPages((curr) =>
+      curr.map((page) =>
+        page.id === selectedPage.id
+          ? {
+              ...page,
+              crop: next,
+              pageWidthPt: layout.pageWidthPt,
+              pageHeightPt: layout.pageHeightPt,
+              width: Math.max(1, Math.round(layout.pageWidthPt * LAYOUT_SCALE)),
+              height: Math.max(1, Math.round(layout.pageHeightPt * LAYOUT_SCALE)),
+              textBlocks: undefined,
+            }
+          : page,
+      ),
+    );
     setCropDraft(null);
-    void loadPages(file, updated.map(toSpec));
   }
 
   function resetCrop() {
-    if (!selectedPage?.crop) return;
-    const updated = pages.map((page) =>
-      page.id === selectedPage.id ? { ...page, crop: undefined } : page,
-    );
-    pushHistory(annotations);
+    if (!selectedPage?.crop || selectedPage.source === null || !pdfSession) return;
+    const previousCrop = selectedPage.crop;
+    const layout = pdfSession.computePageLayout(selectedPage.source, selectedPage.rotation ?? 0, undefined);
+
+    pushHistory();
     setAnnotations((items) =>
-      transformPageAnnotations(items, selectedPage.id, selectedPage.crop ?? FULL_CROP, FULL_CROP),
+      transformAnnotationsForPageCrop(items, selectedPage.id, previousCrop, FULL_CROP),
     );
-    setPages(updated);
-    void loadPages(file, updated.map(toSpec));
+    setPages((curr) =>
+      curr.map((page) =>
+        page.id === selectedPage.id
+          ? {
+              ...page,
+              crop: undefined,
+              pageWidthPt: layout.pageWidthPt,
+              pageHeightPt: layout.pageHeightPt,
+              width: Math.max(1, Math.round(layout.pageWidthPt * LAYOUT_SCALE)),
+              height: Math.max(1, Math.round(layout.pageHeightPt * LAYOUT_SCALE)),
+              textBlocks: undefined,
+            }
+          : page,
+      ),
+    );
   }
 
   function rotatePageById(targetId: string) {
     const target = pages.find((page) => page.id === targetId);
     if (!target) return;
     const nextRot = ((target.rotation ?? 0) + 90) % 360;
+
     if (target.source === null) {
-      const updated = pages.map((page) =>
+      pushHistory();
+      setPages((curr) =>
+        curr.map((page) =>
+          page.id === targetId
+            ? {
+                ...page,
+                width: page.height,
+                height: page.width,
+                pageWidthPt: page.pageHeightPt,
+                pageHeightPt: page.pageWidthPt,
+                rotation: nextRot,
+              }
+            : page,
+        ),
+      );
+      setAnnotations((curr) =>
+        curr.map((ann) => (ann.pageId === targetId ? rotateAnnotation90CW(ann) : ann)),
+      );
+      return;
+    }
+
+    if (!pdfSession) return;
+    const nextCrop = target.crop ? rotateViewRect90CW(target.crop) : undefined;
+    const layout = pdfSession.computePageLayout(target.source, nextRot, nextCrop);
+
+    pushHistory();
+    setAnnotations((curr) =>
+      curr.map((ann) => (ann.pageId === targetId ? rotateAnnotation90CW(ann) : ann)),
+    );
+    setPages((curr) =>
+      curr.map((page) =>
         page.id === targetId
           ? {
               ...page,
-              width: page.height,
-              height: page.width,
-              pageWidthPt: page.pageHeightPt,
-              pageHeightPt: page.pageWidthPt,
-              image: blankPageImage(page.height, page.width),
               rotation: nextRot,
+              crop: nextCrop,
+              pageWidthPt: layout.pageWidthPt,
+              pageHeightPt: layout.pageHeightPt,
+              width: Math.max(1, Math.round(layout.pageWidthPt * LAYOUT_SCALE)),
+              height: Math.max(1, Math.round(layout.pageHeightPt * LAYOUT_SCALE)),
+              textBlocks: undefined,
             }
           : page,
-      );
-      setPages(updated);
-      return;
-    }
-    const updated = pages.map((page) =>
-      page.id === targetId ? { ...page, rotation: nextRot } : page,
+      ),
     );
-    setPages(updated);
-    void loadPages(file, updated.map(toSpec));
   }
 
   function duplicatePageById(targetId: string) {
+    if (preflight && !preflight.restrictions.canDuplicatePages) {
+      setError(
+        'Duplicating pages is disabled on this PDF to preserve interactive form widgets, tagged structure trees, or page-label numbering.',
+      );
+      return;
+    }
     const idx = pages.findIndex((page) => page.id === targetId);
     if (idx < 0) return;
     const target = pages[idx];
@@ -751,7 +1143,7 @@ export function PdfEditor({
     const copiedAnnotations = annotations
       .filter((annotation) => annotation.pageId === target.id)
       .map((annotation) => ({ ...annotation, id: uid(), pageId: id }));
-    pushHistory(annotations);
+    pushHistory();
     setPages(updated);
     setAnnotations((current) => [...current, ...copiedAnnotations]);
     setSelectedPageId(id);
@@ -759,10 +1151,17 @@ export function PdfEditor({
 
   function deletePageById(targetId: string) {
     if (pages.length <= 1) return;
+    if (preflight && !preflight.restrictions.canDeletePages) {
+      setError(
+        'Deleting pages is disabled on this PDF because removing pages would invalidate bookmarks, internal links, named destinations, interactive forms, or tagged structure trees.',
+      );
+      return;
+    }
     const idx = pages.findIndex((page) => page.id === targetId);
     if (idx < 0) return;
+    pdfSession?.releaseCanvasSlot(targetId);
     const updated = pages.filter((page) => page.id !== targetId);
-    pushHistory(annotations);
+    pushHistory();
     setPages(updated);
     setAnnotations((current) => current.filter((annotation) => annotation.pageId !== targetId));
     if (selectedPageId === targetId) {
@@ -771,6 +1170,12 @@ export function PdfEditor({
   }
 
   function insertBlankPageAt(insertIndex: number) {
+    if (preflight && !preflight.restrictions.canInsertBlankPages) {
+      setError(
+        'Inserting blank pages is disabled on this PDF to preserve tagged structure trees or page-label numbering.',
+      );
+      return;
+    }
     const id = `blank-${uid()}`;
     const refPage = pages[Math.min(pages.length - 1, Math.max(0, insertIndex - 1))] ?? selectedPage;
     const width = refPage?.pageWidthPt ? Math.round(refPage.pageWidthPt) : 595;
@@ -778,25 +1183,32 @@ export function PdfEditor({
     const blank: RenderedPage = {
       id,
       source: null,
-      width: Math.round(width * 1.2),
-      height: Math.round(height * 1.2),
+      width: Math.round(width * LAYOUT_SCALE),
+      height: Math.round(height * LAYOUT_SCALE),
       pageWidthPt: width,
       pageHeightPt: height,
-      image: blankPageImage(Math.round(width * 1.2), Math.round(height * 1.2)),
       fields: [],
       textBlocks: [],
     };
     const updated = [...pages];
     updated.splice(insertIndex, 0, blank);
+    pushHistory();
     setPages(updated);
     setSelectedPageId(id);
   }
 
   function movePage(from: number, to: number) {
     if (from === to || to < 0 || to >= pages.length) return;
+    if (preflight && !preflight.restrictions.canReorderPages) {
+      setError(
+        'Reordering pages is disabled on this PDF to preserve tagged structure reading order or page-label numbering.',
+      );
+      return;
+    }
     const updated = [...pages];
     const [moved] = updated.splice(from, 1);
     updated.splice(to, 0, moved);
+    pushHistory();
     setPages(updated);
   }
 
@@ -816,36 +1228,63 @@ export function PdfEditor({
     if (group.id === 'stamps') {
       setColor(STAMP_PRESETS[0].color);
     }
+    if (group.id === 'forms' && preflight?.hasAcroForm) {
+      setTool('check');
+      setCropDraft(null);
+      return;
+    }
     setTool(group.defaultTool);
     setCropDraft(null);
   }
 
+
+
   async function save() {
-    const operations: EditOperations = {
-      pages: pages.map(toSpec),
-      annotations: annotations.map((annotation) => {
-        const copy: Record<string, unknown> = { ...annotation };
-        delete copy.id;
-        delete copy.name;
-        return copy;
-      }) as EditOperations['annotations'],
-    };
+    if (exceedsServerExportLimit) {
+      setError(
+        `Server export is currently capped at ${exportMaxPages} pages (this document has ${pages.length} pages). Split the PDF into sections of ${exportMaxPages} pages or fewer before saving.`,
+      );
+      return;
+    }
+    if (preflight?.restrictions.canModify === false) {
+      setError(
+        preflight.restrictions.warnings[0] ??
+          'Saving modifications is blocked for this protected or unsupported PDF structure.',
+      );
+      return;
+    }
+    const fingerprint = createEditorDocumentFingerprint(editorState);
+    const exportKey = createEditorExportCacheKey(editorState, fingerprint);
+    const downloadName = `${file.name.replace(/\.pdf$/i, '')}-edited.pdf`;
+    const controller = exportControllerRef.current;
+    if (!controller) return;
+
+    if (controller.hasCached(exportKey)) {
+      await controller.save({
+        key: exportKey,
+        downloadName,
+        exportChanges: async () =>
+          applyEditorChanges(file, toEditorExportOperations(editorState) as unknown as EditOperations),
+      });
+      setError('');
+      return;
+    }
+
     setSaving(true);
     setError('');
     try {
-      const blob = await applyEditorChanges(file, operations);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `${file.name.replace(/\.pdf$/i, '')}-edited.pdf`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const result = await controller.save({
+        key: exportKey,
+        downloadName,
+        exportChanges: async () =>
+          applyEditorChanges(file, toEditorExportOperations(editorState) as unknown as EditOperations),
+      });
+      if (result.status === 'stale') return;
     } catch (cause) {
+      if (exportControllerRef.current !== controller) return;
       setError(cause instanceof Error ? cause.message : 'Could not save your edits.');
     } finally {
-      setSaving(false);
+      if (exportControllerRef.current === controller) setSaving(false);
     }
   }
 
@@ -856,6 +1295,7 @@ export function PdfEditor({
       <input
         ref={imageInputRef}
         type="file"
+        data-testid="image-input"
         accept="image/png,image/jpeg,image/webp"
         hidden
         onChange={(event) => {
@@ -865,9 +1305,9 @@ export function PdfEditor({
       />
 
       {/* Row 1: Studio Top Header */}
-      <header className="editor-header">
+      <header className="editor-header" data-testid="editor-header">
         <div className="editor-header-left">
-          <button type="button" className="editor-back" onClick={onClose}>
+          <button type="button" className="editor-back" onClick={onClose} data-testid="editor-exit">
             <ChevronLeft size={17} /> Exit
           </button>
           <button
@@ -889,7 +1329,7 @@ export function PdfEditor({
           <button
             type="button"
             className="icon-button icon-button-small"
-            disabled={past.length === 0}
+            disabled={history.past.length === 0}
             onClick={undo}
             title="Undo (Ctrl+Z)"
             aria-label="Undo"
@@ -899,7 +1339,7 @@ export function PdfEditor({
           <button
             type="button"
             className="icon-button icon-button-small"
-            disabled={future.length === 0}
+            disabled={history.future.length === 0}
             onClick={redo}
             title="Redo (Ctrl+Y)"
             aria-label="Redo"
@@ -952,7 +1392,21 @@ export function PdfEditor({
           <button
             type="button"
             className="button button-primary button-small sejda-apply-btn"
-            disabled={busy || saving || !pages.length}
+            data-testid="editor-save"
+            disabled={
+              busy ||
+              saving ||
+              !pages.length ||
+              exceedsServerExportLimit ||
+              preflight?.restrictions.canModify === false
+            }
+            title={
+              exceedsServerExportLimit
+                ? `Server export is capped at ${exportMaxPages} pages`
+                : preflight?.restrictions.canModify === false
+                  ? 'Modification is blocked for signed, certified, or unsupported protected PDFs'
+                  : undefined
+            }
             onClick={save}
           >
             {saving ? <Loader2 size={15} className="spin" /> : <Download size={15} />} Apply changes
@@ -961,7 +1415,7 @@ export function PdfEditor({
       </header>
 
       {/* Row 2: Sejda Primary Tool Ribbon */}
-      <nav className="sejda-ribbon" aria-label="PDF editing tools">
+      <nav className="sejda-ribbon" aria-label="PDF editing tools" data-testid="editor-ribbon">
         {RIBBON_GROUPS.map((group) => {
           const Icon = group.icon;
           const active = activeGroup === group.id;
@@ -970,6 +1424,7 @@ export function PdfEditor({
               key={group.id}
               type="button"
               className={`ribbon-btn${active ? ' is-active' : ''}`}
+              data-testid={`ribbon-${group.id}`}
               onClick={() => selectRibbonGroup(group)}
             >
               <Icon size={16} />
@@ -995,14 +1450,33 @@ export function PdfEditor({
       </nav>
 
       {/* Row 3: Contextual Sub-Toolbar */}
-      <div className="sejda-subbar">
-        {/* Sub-mode switchers per ribbon category */}
+      <div className="sejda-subbar" data-testid="editor-subbar">
         {activeGroup === 'forms' && (
           <div className="subbar-group">
-            <button type="button" className={`sub-pill${tool === 'field' ? ' is-active' : ''}`} onClick={() => setTool('field')}>
+            <button
+              type="button"
+              className={`sub-pill${tool === 'field' ? ' is-active' : ''}`}
+              disabled={Boolean(preflight?.hasAcroForm)}
+              title={
+                preflight?.hasAcroForm
+                  ? 'Temporarily restricted on interactive AcroForm PDFs so fillable fields are never silently flattened'
+                  : undefined
+              }
+              onClick={() => setTool('field')}
+            >
               <Plus size={13} /> Text Input
             </button>
-            <button type="button" className={`sub-pill${tool === 'checkbox-field' ? ' is-active' : ''}`} onClick={() => setTool('checkbox-field')}>
+            <button
+              type="button"
+              className={`sub-pill${tool === 'checkbox-field' ? ' is-active' : ''}`}
+              disabled={Boolean(preflight?.hasAcroForm)}
+              title={
+                preflight?.hasAcroForm
+                  ? 'Temporarily restricted on interactive AcroForm PDFs so fillable checkboxes are never silently flattened'
+                  : undefined
+              }
+              onClick={() => setTool('checkbox-field')}
+            >
               <CheckSquare size={13} /> Checkbox
             </button>
             <button type="button" className={`sub-pill${tool === 'check' ? ' is-active' : ''}`} onClick={() => setTool('check')}>
@@ -1014,23 +1488,37 @@ export function PdfEditor({
             <button type="button" className={`sub-pill${tool === 'dot' ? ' is-active' : ''}`} onClick={() => setTool('dot')}>
               <Circle size={11} /> • Dot
             </button>
+            {preflight?.hasAcroForm && (
+              <span className="subbar-hint">
+                Interactive AcroForm detected ({preflight.acroFormFieldCount} fillable field{preflight.acroFormFieldCount === 1 ? '' : 's'} preserved automatically on save; direct form-field editing is restricted so forms are never silently flattened).
+              </span>
+            )}
           </div>
         )}
 
         {activeGroup === 'whiteout' && (
           <div className="subbar-group">
             <button type="button" className={`sub-pill${tool === 'whiteout' ? ' is-active' : ''}`} onClick={() => setTool('whiteout')}>
-              <Eraser size={13} /> Whiteout Cover
+              <Eraser size={13} /> Whiteout Cover (Visual Mask Only)
             </button>
-            <button type="button" className={`sub-pill${tool === 'redact' ? ' is-active' : ''}`} onClick={() => setTool('redact')}>
-              <Square size={13} /> Blackout Redact
-            </button>
+            <span className="subbar-hint">
+              Visual overlay only — underlying PDF text remains selectable/extractable. Need permanent removal?{' '}
+              {onOpenRedactTool ? (
+                <button type="button" className="cookie-link" onClick={onOpenRedactTool}>
+                  Open Redact PDF →
+                </button>
+              ) : (
+                <a href="/redact-pdf" className="cookie-link">
+                  Open Redact PDF →
+                </a>
+              )}
+            </span>
           </div>
         )}
 
         {activeGroup === 'annotate' && (
           <div className="subbar-group">
-            <button type="button" className={`sub-pill${tool === 'highlight' ? ' is-active' : ''}`} onClick={() => { setColor('#facc15'); setTool('highlight'); }}>
+            <button type="button" className={`sub-pill${tool === 'highlight' ? ' is-active' : ''}`} data-testid="tool-highlight" onClick={() => { setColor('#facc15'); setTool('highlight'); }}>
               <Highlighter size={13} /> Highlight
             </button>
             <button type="button" className={`sub-pill${tool === 'underline' ? ' is-active' : ''}`} onClick={() => { if (color === '#facc15') setColor('#dc2626'); setTool('underline'); }}>
@@ -1106,27 +1594,30 @@ export function PdfEditor({
         {activeGroup === 'sign' && (
           <div className="subbar-group">
             <button type="button" className="sub-pill is-active" onClick={() => setShowSignature(true)}>
-              <PenTool size={13} /> {signature ? 'Change signature' : 'Create signature'}
+              <PenTool size={13} /> {signature ? 'Change visual signature' : 'Create visual signature'}
             </button>
-            {signature && <span className="subbar-hint">Click anywhere on a page to place signature</span>}
+            <span className="subbar-hint">
+              {signature
+                ? 'Click anywhere on a page to stamp visual electronic signature (image appearance only — not a cryptographic PKCS#7 certificate).'
+                : 'Visual electronic signature appearance only — does not apply a cryptographic digital certificate.'}
+            </span>
           </div>
         )}
 
         {activeGroup === 'crop' && (
           <div className="subbar-group">
             <span className="subbar-hint">Drag on the active page to select area to keep:</span>
-            <button type="button" className="button button-primary button-small" disabled={!cropDraft} onClick={applyCrop}>
+            <button type="button" className="button button-primary button-small" data-testid="apply-crop" disabled={!cropDraft} onClick={applyCrop}>
               <Check size={14} /> Apply crop
             </button>
             {selectedPage?.crop && (
-              <button type="button" className="button button-ghost button-small" onClick={resetCrop}>
+              <button type="button" className="button button-ghost button-small" data-testid="reset-crop" onClick={resetCrop}>
                 Reset crop
               </button>
             )}
           </div>
         )}
 
-        {/* Typography controls for Text / Field */}
         {(tool === 'text' ||
           tool === 'field' ||
           selectedAnnotation?.type === 'text' ||
@@ -1168,8 +1659,7 @@ export function PdfEditor({
           </div>
         )}
 
-        {/* Color & Stroke controls */}
-        {tool !== 'crop' && tool !== 'whiteout' && tool !== 'redact' && tool !== 'link' && (
+        {tool !== 'crop' && tool !== 'whiteout' && tool !== 'link' && (
           <div className="subbar-group">
             <div className="color-row">
               {COLORS.slice(0, 7).map((swatch) => (
@@ -1238,7 +1728,7 @@ export function PdfEditor({
 
         {tool === 'text' && !selectedAnnotation && (
           <span className="subbar-hint">
-            Hover &amp; click any existing PDF text to edit it in place, or click blank space to add text.
+            Hover &amp; click PDF text to mask &amp; replace visually (underlying stream remains selectable; use Redact PDF for permanent removal).
           </span>
         )}
         {tool === 'link' && !selectedAnnotation && (
@@ -1247,7 +1737,6 @@ export function PdfEditor({
           </span>
         )}
 
-        {/* Selected Annotation Quick Actions */}
         {selectedAnnotation && (
           <div className="subbar-group subbar-selection-right">
             <button
@@ -1322,7 +1811,7 @@ export function PdfEditor({
             disabled={!findQuery.trim()}
             onClick={handleReplaceAll}
           >
-            Replace all
+            Mask &amp; overlay all
           </button>
           {replaceNotice && <span className="findbar-notice">{replaceNotice}</span>}
           <button
@@ -1336,6 +1825,36 @@ export function PdfEditor({
         </div>
       )}
 
+      {exceedsServerExportLimit && (
+        <div className="editor-error" role="status">
+          <ShieldAlert size={17} />
+          <span>
+            <strong>Browser Preview Mode ({pages.length} pages):</strong> Browser-native virtualized viewing supports up to{' '}
+            {pdfSession?.policy.maxBrowserPages ?? 200} pages, while server-side export is currently limited to{' '}
+            {exportMaxPages} pages. Use Split PDF first if you need to edit and save sections of {exportMaxPages} pages or fewer.
+          </span>
+        </div>
+      )}
+
+      {preflight?.hasDigitalSignature && (
+        <div className="editor-error" role="status">
+          <ShieldAlert size={17} />
+          <span>
+            <strong>Cryptographically Signed / Certified PDF (Read-Only View):</strong> Digital signature or DocMDP/FieldMDP restriction detected. Saving modifications is blocked so the document&apos;s cryptographic byte-range signature is never silently invalidated. (Visual electronic signatures add an image appearance only, whereas cryptographic digital signatures seal document bytes.)
+          </span>
+        </div>
+      )}
+
+      {!preflight?.hasDigitalSignature && preflight?.restrictions.canModify === false && (
+        <div className="editor-error" role="status">
+          <ShieldAlert size={17} />
+          <span>
+            <strong>Unsupported Protected PDF Structure:</strong>{' '}
+            {preflight.restrictions.warnings[0] ?? 'This document structure cannot be safely modified in the editor.'}
+          </span>
+        </div>
+      )}
+
       {error && (
         <div className="editor-error" role="alert">
           <AlertCircle size={17} /> {error}
@@ -1346,24 +1865,27 @@ export function PdfEditor({
       {/* Workspace Body */}
       <div className={`sejda-workspace${showSidebar ? '' : ' sidebar-collapsed'}${showInspector ? ' inspector-open' : ''}`}>
         {showSidebar && (
-          <aside className="editor-sidebar">
+          <aside className="editor-sidebar" data-testid="editor-sidebar">
             <div className="sidebar-head">
               <span>Pages ({pages.length})</span>
               <button
                 type="button"
                 className="icon-button icon-button-small"
+                disabled={exceedsServerExportLimit || preflight?.restrictions.canInsertBlankPages === false}
                 onClick={() => insertBlankPageAt(pageIndex + 1)}
                 title="Insert blank page"
               >
                 <FilePlus2 size={15} />
               </button>
             </div>
-            <div className="page-thumbnails">
+            <div ref={setThumbScrollEl} className="page-thumbnails">
               {pages.map((page, index) => (
                 <div
                   key={page.id}
-                  draggable
+                  draggable={!exceedsServerExportLimit && preflight?.restrictions.canReorderPages !== false}
                   className={`page-thumb${page.id === selectedPage?.id ? ' is-active' : ''}`}
+                  data-testid={`page-thumb-${page.id}`}
+                  data-page-id={page.id}
                   onDragStart={() => { dragIndex.current = index; }}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={(event) => {
@@ -1372,21 +1894,30 @@ export function PdfEditor({
                     dragIndex.current = null;
                   }}
                 >
-                  <button type="button" className="thumb-image" onClick={() => jumpToPage(page.id)}>
-                    <img src={page.image} alt={`Page ${index + 1}`} />
-                  </button>
+                  <LazyPageThumbnail
+                    page={page}
+                    pageNumber={index + 1}
+                    pdfSession={pdfSession}
+                    scrollContainer={thumbScrollEl}
+                    onSelect={() => jumpToPage(page.id)}
+                  />
                   <div className="thumb-meta">
                     <span>{index + 1}</span>
                     <button type="button" title="Rotate page 90°" onClick={() => rotatePageById(page.id)}>
                       <RotateCw size={12} />
                     </button>
-                    <button type="button" title="Duplicate page" onClick={() => duplicatePageById(page.id)}>
+                    <button
+                      type="button"
+                      title="Duplicate page"
+                      disabled={exceedsServerExportLimit || preflight?.restrictions.canDuplicatePages === false}
+                      onClick={() => duplicatePageById(page.id)}
+                    >
                       <Copy size={12} />
                     </button>
                     <button
                       type="button"
                       title="Delete page"
-                      disabled={pages.length === 1}
+                      disabled={pages.length === 1 || preflight?.restrictions.canDeletePages === false}
                       onClick={() => deletePageById(page.id)}
                     >
                       <Trash2 size={12} />
@@ -1398,15 +1929,16 @@ export function PdfEditor({
           </aside>
         )}
 
-        <main className="editor-main sejda-scroll-stage">
+        <main ref={scrollStageRef} className="editor-main sejda-scroll-stage" data-testid="editor-stage">
           {busy ? (
-            <div className="editor-loading"><Loader2 size={28} className="spin" /><p>Analyzing pages &amp; text layer…</p></div>
+            <div className="editor-loading"><Loader2 size={28} className="spin" /><p>Opening PDF in isolated browser worker…</p></div>
           ) : displayedPages.length > 0 ? (
             <div className="sejda-pages-stack">
               {scrollMode === 'scroll' && (
                 <button
                   type="button"
                   className="sejda-insert-between"
+                  disabled={exceedsServerExportLimit || preflight?.restrictions.canInsertBlankPages === false}
                   onClick={() => insertBlankPageAt(0)}
                 >
                   <Plus size={13} /> Insert page here
@@ -1416,9 +1948,15 @@ export function PdfEditor({
               {displayedPages.map((page) => {
                 const realIdx = pages.findIndex((p) => p.id === page.id);
                 const pageAnns = annotations.filter((a) => a.pageId === page.id);
+                const winEntry = renderWindow.get(page.id);
+                const isWithinRenderWindow = Boolean(winEntry?.inWindow);
+                const renderPriority: RenderPriority = winEntry?.priority ?? 2;
+
                 return (
                   <div
                     key={page.id}
+                    data-page-id={page.id}
+                    data-testid={`editor-page-${page.id}`}
                     ref={(el) => { pageRefs.current[page.id] = el; }}
                     className="sejda-page-unit"
                   >
@@ -1428,11 +1966,22 @@ export function PdfEditor({
                         <button type="button" onClick={() => rotatePageById(page.id)} title="Rotate 90°">
                           <RotateCw size={13} /> Rotate
                         </button>
-                        <button type="button" onClick={() => duplicatePageById(page.id)} title="Duplicate page">
+                        <button
+                          type="button"
+                          disabled={exceedsServerExportLimit || preflight?.restrictions.canDuplicatePages === false}
+                          onClick={() => duplicatePageById(page.id)}
+                          title="Duplicate page"
+                        >
                           <Copy size={13} /> Duplicate
                         </button>
                         {pages.length > 1 && (
-                          <button type="button" className="danger-text" onClick={() => deletePageById(page.id)} title="Delete page">
+                          <button
+                            type="button"
+                            className="danger-text"
+                            disabled={preflight?.restrictions.canDeletePages === false}
+                            onClick={() => deletePageById(page.id)}
+                            title="Delete page"
+                          >
                             <Trash2 size={13} /> Delete
                           </button>
                         )}
@@ -1444,6 +1993,10 @@ export function PdfEditor({
                       pageNumber={realIdx + 1}
                       totalPages={pages.length}
                       isActivePage={page.id === selectedPage?.id}
+                      pdfSession={pdfSession}
+                      isWithinRenderWindow={isWithinRenderWindow}
+                      renderPriority={renderPriority}
+                      stageWidthPx={stageWidthPx}
                       annotations={pageAnns}
                       selectedId={selectedAnnotationId}
                       searchHighlightQuery={showFindBar ? findQuery : undefined}
@@ -1465,15 +2018,18 @@ export function PdfEditor({
                       onSelect={setSelectedAnnotationId}
                       onUpdate={updateAnnotation}
                       onDelete={deleteAnnotation}
-                      onCommitHistory={() => pushHistory(annotations)}
+                      onCommitHistory={() => pushHistory()}
                       onCropDraft={setCropDraft}
                       onPlaceSignature={placeSignature}
+                      onPageMetadataLoaded={handlePageMetadataLoaded}
+                      onRenderComplete={handlePageRenderComplete}
                     />
 
                     {scrollMode === 'scroll' && (
                       <button
                         type="button"
                         className="sejda-insert-between"
+                        disabled={exceedsServerExportLimit || preflight?.restrictions.canInsertBlankPages === false}
                         onClick={() => insertBlankPageAt(realIdx + 1)}
                       >
                         <Plus size={13} /> Insert page here

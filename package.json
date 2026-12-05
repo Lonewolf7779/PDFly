@@ -16,7 +16,8 @@
     "worker": "npm run worker -w server",
     "test": "npm test -w server",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w client",
-    "lint": "eslint client/src server/src"
+    "lint": "eslint client/src server/src",
+    "acceptance:d009a": "node scripts/browser/d009a-acceptance.cjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

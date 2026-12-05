@@ -37,5 +37,19 @@ export interface AccountStore {
     jobs: number,
     bytes: number,
   ): Promise<UsageRecord>;
+  reserveUsage(
+    key: string,
+    period: string,
+    jobs: number,
+    bytes: number,
+    maxJobs: number,
+    maxBytes: number,
+  ): Promise<{ reserved: boolean; record: UsageRecord }>;
+  releaseUsage(
+    key: string,
+    period: string,
+    jobs: number,
+    bytes: number,
+  ): Promise<UsageRecord>;
   close(): Promise<void>;
 }

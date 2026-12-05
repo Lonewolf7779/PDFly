@@ -7,6 +7,7 @@ export default defineConfig({
     environment: 'node',
     globals: true,
     testTimeout: 30000,
+    maxWorkers: 3,
     include: ['tests/**/*.test.ts'],
     env: {
       RATE_LIMIT_MAX: '1000',

@@ -12,10 +12,20 @@ import ExcelJS from 'exceljs';
 import mammoth from 'mammoth';
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
 import PptxGenJS from 'pptxgenjs';
-import sharp from 'sharp';
 import Tesseract from 'tesseract.js';
+import { config } from '../config';
 import { AppError } from '../errors';
-import { assertSafeZipArchive, clampCanvasDimensions, safeSharp } from '../security/guards';
+import {
+  assertSafeZipArchive,
+  clampCanvasDimensions,
+  MAX_EXTRACTED_TEXT_BYTES,
+  MAX_PDF_PAGES,
+  MAX_XLSX_ROWS_PER_SHEET,
+  MAX_XLSX_SHEETS,
+  RenderBudgetTracker,
+  safeSharp,
+  validatePdfViewBox,
+} from '../security/guards';
 import { baseName, hasSignature, isImage } from '../utils/files';
 import {
   createPdfCanvasFactory,
@@ -44,11 +54,15 @@ async function extractStructuredPageLines(buffer: Buffer): Promise<{
   } catch {
     throw new AppError('Could not read this PDF. It may be password-protected or corrupted.', 422);
   }
-  if (doc.numPages === 0) throw new AppError('This PDF has no pages.', 422);
+  if (doc.numPages === 0) throw new AppError('This PDF has no pages.', 422, 'EMPTY_PDF');
+  if (doc.numPages > MAX_PDF_PAGES) {
+    throw new AppError(`PDFs with more than ${MAX_PDF_PAGES} pages are not supported.`, 413, 'TOO_MANY_PAGES');
+  }
 
   const pages: TextLine[][] = [];
   for (let p = 1; p <= Math.min(doc.numPages, 80); p += 1) {
     const page = await doc.getPage(p);
+    validatePdfViewBox(page.view);
     const content = await page.getTextContent();
     const rowBuckets: { y: number; fontSize: number; cells: { x: number; text: string }[] }[] = [];
 
@@ -91,24 +105,28 @@ async function extractStructuredPageLines(buffer: Buffer): Promise<{
 
 export async function pdfToWord(file: UploadedFile): Promise<OutputFile> {
   if (!hasSignature(file.buffer, 'pdf')) {
-    throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
+    throw new AppError('Uploaded file is not a valid PDF document.', 415, 'INVALID_PDF');
   }
   const { pages } = await extractStructuredPageLines(file.buffer);
   const children: Paragraph[] = [];
 
+  const renderBudget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
   const pdfjs = await getPdfjs();
-  const factory = createPdfCanvasFactory();
+  const factory = createPdfCanvasFactory(renderBudget);
   const rawDoc = await pdfjs.getDocument(
     pdfjsDocParams(file.buffer, { canvasFactory: factory }),
   ).promise;
 
   for (let idx = 0; idx < pages.length; idx += 1) {
+    renderBudget.assertWithinDeadline();
     const lines = pages[idx];
     if (lines.length === 0) {
       // Scanned page fallback: embed rendered page image into Word doc
       const pdfPage = await rawDoc.getPage(idx + 1);
+      validatePdfViewBox(pdfPage.view);
       const view = pdfPage.getViewport({ scale: 130 / 72 });
-      const canvas = createCanvas(Math.max(1, Math.floor(view.width)), Math.max(1, Math.floor(view.height)));
+      const dims = renderBudget.reserveCanvas(view.width, view.height);
+      const canvas = createCanvas(dims.width, dims.height);
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -172,7 +190,7 @@ export async function pdfToWord(file: UploadedFile): Promise<OutputFile> {
 
 export async function pdfToExcel(file: UploadedFile): Promise<OutputFile> {
   if (!hasSignature(file.buffer, 'pdf')) {
-    throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
+    throw new AppError('Uploaded file is not a valid PDF document.', 415, 'INVALID_PDF');
   }
   const { pages } = await extractStructuredPageLines(file.buffer);
   const workbook = new ExcelJS.Workbook();
@@ -238,21 +256,23 @@ export async function pdfToExcel(file: UploadedFile): Promise<OutputFile> {
 
 export async function pdfToPpt(file: UploadedFile): Promise<OutputFile> {
   if (!hasSignature(file.buffer, 'pdf')) {
-    throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
+    throw new AppError('Uploaded file is not a valid PDF document.', 415, 'INVALID_PDF');
   }
+  const renderBudget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
   const pdfjs = await getPdfjs();
-  const factory = createPdfCanvasFactory();
+  const factory = createPdfCanvasFactory(renderBudget);
   let source;
   try {
     source = await pdfjs.getDocument(
       pdfjsDocParams(file.buffer, { canvasFactory: factory }),
     ).promise;
-  } catch {
-    throw new AppError('Could not read this PDF.', 422);
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError('Could not read this PDF.', 422, 'UNREADABLE_PDF');
   }
 
-  if (source.numPages === 0) throw new AppError('This PDF has no pages.', 422);
-  if (source.numPages > 60) throw new AppError('PDF to PowerPoint supports up to 60 slides.');
+  if (source.numPages === 0) throw new AppError('This PDF has no pages.', 422, 'EMPTY_PDF');
+  if (source.numPages > 60) throw new AppError('PDF to PowerPoint supports up to 60 slides.', 413, 'TOO_MANY_PAGES');
 
   const pptx = new PptxGenJS();
   pptx.author = 'PDFly';
@@ -262,14 +282,16 @@ export async function pdfToPpt(file: UploadedFile): Promise<OutputFile> {
   const scale = 135 / 72;
   for (let p = 1; p <= source.numPages; p += 1) {
     const page = await source.getPage(p);
+    validatePdfViewBox(page.view);
     const view = page.getViewport({ scale });
-    const canvas = createCanvas(Math.max(1, Math.floor(view.width)), Math.max(1, Math.floor(view.height)));
+    const dims = renderBudget.reserveCanvas(view.width, view.height);
+    const canvas = createCanvas(dims.width, dims.height);
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: ctx, viewport: view, canvasFactory: factory, background: '#ffffff' }).promise;
 
-    const jpg = await sharp(canvas.toBuffer('image/png'))
+    const jpg = await safeSharp(canvas.toBuffer('image/png'))
       .flatten({ background: '#ffffff' })
       .jpeg({ quality: 86, mozjpeg: true })
       .toBuffer();
@@ -351,6 +373,13 @@ async function renderTextBlocksToPdf(
       const wrapped = wrapParagraph(rawLine, maxChars);
       for (const line of wrapped) {
         if (y - block.size * 1.4 < margin) {
+          if (doc.getPageCount() >= MAX_PDF_PAGES) {
+            throw new AppError(
+              `Converted document exceeds the ${MAX_PDF_PAGES}-page limit.`,
+              413,
+              'TOO_MANY_PAGES',
+            );
+          }
           page = doc.addPage([pageW, pageH]);
           y = pageH - margin;
         }
@@ -416,7 +445,7 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
   const stem = baseName(file.originalname);
 
   if (lower.endsWith('.docx')) {
-    assertSafeZipArchive(file.buffer, file.originalname);
+    assertSafeZipArchive(file.buffer);
     let htmlResult;
     try {
       htmlResult = await mammoth.convertToHtml({ buffer: file.buffer });
@@ -433,7 +462,7 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
   }
 
   if (lower.endsWith('.xlsx')) {
-    assertSafeZipArchive(file.buffer, file.originalname);
+    assertSafeZipArchive(file.buffer);
     const workbook = new ExcelJS.Workbook();
     try {
       await workbook.xlsx.load(file.buffer as never);
@@ -449,7 +478,18 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
       [StandardFonts.HelveticaBold, boldFont],
     ]);
 
+    if (workbook.worksheets.length > MAX_XLSX_SHEETS) {
+      throw new AppError(
+        `Excel workbook exceeds the ${MAX_XLSX_SHEETS}-sheet limit.`,
+        413,
+        'TOO_MANY_PAGES',
+      );
+    }
+
     for (const sheet of workbook.worksheets) {
+      if (doc.getPageCount() >= MAX_PDF_PAGES) {
+        throw new AppError(`Converted workbook exceeds ${MAX_PDF_PAGES} pages.`, 413, 'TOO_MANY_PAGES');
+      }
       let page = doc.addPage([841.89, 595.28]); // Landscape A4 for spreadsheets
       let y = 555;
       await drawSafeText(page, doc, fonts, `Sheet: ${sheet.name}`, 36, y, {
@@ -462,11 +502,30 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
 
       const colCount = Math.min(10, Math.max(1, sheet.columnCount || 5));
       const colW = (841.89 - 72) / colCount;
+      let renderedRows = 0;
 
-      for (let rowNumber = 1; rowNumber <= sheet.rowCount; rowNumber += 1) {
+      sheet.eachRow({ includeEmpty: false }, (_row, rowNumber) => {
+        if (renderedRows >= MAX_XLSX_ROWS_PER_SHEET) {
+          throw new AppError(
+            `Worksheet exceeds the ${MAX_XLSX_ROWS_PER_SHEET}-row conversion limit.`,
+            413,
+            'TOO_MANY_PAGES',
+          );
+        }
+        renderedRows += 1;
+        void rowNumber;
+      });
+
+      const nonEmptyRowNumbers: number[] = [];
+      sheet.eachRow({ includeEmpty: false }, (_r, rn) => nonEmptyRowNumbers.push(rn));
+
+      for (const rowNumber of nonEmptyRowNumbers) {
         const row = sheet.getRow(rowNumber);
         if (!row.hasValues) continue;
         if (y < 44) {
+          if (doc.getPageCount() >= MAX_PDF_PAGES) {
+            throw new AppError(`Converted workbook exceeds ${MAX_PDF_PAGES} pages.`, 413, 'TOO_MANY_PAGES');
+          }
           page = doc.addPage([841.89, 595.28]);
           y = 555;
         }
@@ -498,6 +557,9 @@ export async function officeToPdf(file: UploadedFile): Promise<OutputFile> {
   }
 
   if (lower.endsWith('.csv') || lower.endsWith('.txt') || lower.endsWith('.md')) {
+    if (file.buffer.length > MAX_EXTRACTED_TEXT_BYTES) {
+      throw new AppError('Text document exceeds maximum supported size.', 413, 'TEXT_LIMIT_EXCEEDED');
+    }
     const raw = file.buffer.toString('utf8');
     const lines = raw.split(/\r?\n/).map((line) => ({
       text: lower.endsWith('.csv') ? line.split(',').join('   |   ') : line,
@@ -542,11 +604,14 @@ export async function ocrPdf(
   const stem = baseName(file.originalname);
   const pageImages: { png: Buffer; widthPt: number; heightPt: number }[] = [];
 
+  const renderBudget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
+
   if (isImage(file.buffer)) {
     const meta = await safeSharp(file.buffer).metadata();
-    const w = meta.width ?? 600;
-    const h = meta.height ?? 800;
+    const w = meta.width ?? 0;
+    const h = meta.height ?? 0;
     const clamped = clampCanvasDimensions(w, h);
+    renderBudget.reserveCanvas(clamped.width, clamped.height);
     pageImages.push({
       png: await safeSharp(file.buffer)
         .resize({ width: clamped.width, height: clamped.height, fit: 'inside', withoutEnlargement: true })
@@ -557,22 +622,29 @@ export async function ocrPdf(
     });
   } else if (hasSignature(file.buffer, 'pdf')) {
     const pdfjs = await getPdfjs();
-    const factory = createPdfCanvasFactory();
+    const factory = createPdfCanvasFactory(renderBudget);
     let source;
     try {
       source = await pdfjs.getDocument(
         pdfjsDocParams(file.buffer, { canvasFactory: factory }),
       ).promise;
-    } catch {
-      throw new AppError('Could not read this PDF for OCR.', 422);
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError('Could not read this PDF for OCR.', 422, 'UNREADABLE_PDF');
+    }
+    if (source.numPages === 0) throw new AppError('This PDF has no pages.', 422, 'EMPTY_PDF');
+    if (source.numPages > MAX_PDF_PAGES) {
+      throw new AppError(`PDFs with more than ${MAX_PDF_PAGES} pages are not supported.`, 413, 'TOO_MANY_PAGES');
     }
     const maxPages = Math.min(source.numPages, 15);
     const scale = 160 / 72;
     for (let p = 1; p <= maxPages; p += 1) {
       const page = await source.getPage(p);
+      validatePdfViewBox(page.view);
       const ptView = page.getViewport({ scale: 1 });
       const view = page.getViewport({ scale });
-      const canvas = createCanvas(Math.max(1, Math.floor(view.width)), Math.max(1, Math.floor(view.height)));
+      const dims = renderBudget.reserveCanvas(view.width, view.height);
+      const canvas = createCanvas(dims.width, dims.height);
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -616,7 +688,7 @@ export async function ocrPdf(
 
   for (let i = 0; i < pageImages.length; i += 1) {
     const item = pageImages[i];
-    const jpg = await sharp(item.png).flatten({ background: '#ffffff' }).jpeg({ quality: 86, mozjpeg: true }).toBuffer();
+    const jpg = await safeSharp(item.png).flatten({ background: '#ffffff' }).jpeg({ quality: 86, mozjpeg: true }).toBuffer();
     const embedded = await out.embedJpg(jpg);
     const page = out.addPage([item.widthPt, item.heightPt]);
     page.drawImage(embedded, { x: 0, y: 0, width: item.widthPt, height: item.heightPt });

@@ -1,20 +1,32 @@
+import { closeOperations, verifyOperations } from './operations/ledger';
+import { processDurableJob, startDispatch, stopDispatch } from './operations/jobs';
 import { config } from './config';
+import { documentExecutionService } from './execution';
 import { logger, serializeError } from './logger';
 import { startCleanup } from './pipeline/cleanup';
 import { processJob } from './pipeline/processor';
 import { createJobQueue } from './pipeline/queue';
+import { closeSecretStore } from './pipeline/secrets';
 import { createJobStore } from './pipeline/store';
 
 const store = createJobStore();
 const queue = createJobQueue();
 
-queue.start((jobId) => processJob(store, jobId));
-startCleanup();
-logger.info('worker.ready', {
-  queueDriver: config.queueDriver,
-  storageDriver: config.storageDriver,
-  concurrency: config.workerConcurrency,
-});
+async function start(): Promise<void> {
+  await verifyOperations();
+  startDispatch(id => queue.enqueue(id));
+  queue.start(async id => {
+    if (!await processDurableJob(id)) await processJob(store, id);
+  });
+  startCleanup();
+  logger.info('worker.ready', {
+    queueDriver: config.queueDriver,
+    storageDriver: config.storageDriver,
+    concurrency: config.workerConcurrency,
+  });
+
+}
+void start().catch(() => { logger.error('worker.startup.failed'); process.exit(1); });
 
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
@@ -27,7 +39,11 @@ async function shutdown(signal: string): Promise<void> {
   }, config.shutdownTimeoutMs);
   forceExit.unref();
   try {
+    await stopDispatch();
     await queue.close();
+    await closeOperations();
+    await documentExecutionService.close();
+    await closeSecretStore();
     clearTimeout(forceExit);
     logger.info('worker.shutdown.complete');
     process.exit(0);

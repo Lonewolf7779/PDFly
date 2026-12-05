@@ -1467,6 +1467,17 @@ h3,
   height: auto;
 }
 
+.thumb-placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  user-select: none;
+}
+
 .thumb-meta {
   display: flex;
   align-items: center;
@@ -1539,11 +1550,31 @@ h3,
   user-select: none;
 }
 
-.editor-canvas img {
+.editor-canvas img,
+.editor-canvas canvas.editor-pdf-canvas {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: fill;
+  pointer-events: none;
+}
+
+.editor-canvas-placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 0.82rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.editor-blank-surface {
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
   pointer-events: none;
 }
 

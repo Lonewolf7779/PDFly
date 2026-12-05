@@ -1,6 +1,7 @@
+import type { QuotaReservation } from '../accounts/service';
 import type { ToolName } from './options';
 
-export type JobStatus = 'queued' | 'processing' | 'completed' | 'failed';
+export type JobStatus = 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
 
 export type StoredInput = {
   key: string;
@@ -28,6 +29,8 @@ export type JobRecord = {
   tool: ToolName;
   status: JobStatus;
   ownerHash: string;
+  ownerUserId?: string;
+  quotaReservation?: QuotaReservation;
   options: unknown;
   inputs: StoredInput[];
   output?: JobOutput;

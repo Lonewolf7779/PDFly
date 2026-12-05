@@ -1,57 +1,72 @@
-import type { EditOperations, PageSpec, RenderedPage } from './editorTypes';
+import type { DocumentPreflight, EditOperations } from './editorTypes';
 
-const CHUNK_SIZE = 30;
+export type EditorNetworkTelemetry = {
+  renderRequests: number;
+  preflightRequests: number;
+  applyRequests: number;
+  bytesUploaded: number;
+  bytesDownloaded: number;
+};
 
-async function renderBatch(
-  file: File,
-  pages: PageSpec[] | undefined,
-  dpi: number,
-): Promise<RenderedPage[]> {
-  const form = new FormData();
-  form.append('file', file);
-  form.append('dpi', String(dpi));
-  if (pages?.length) form.append('pages', JSON.stringify(pages));
+const networkTelemetry: EditorNetworkTelemetry = {
+  renderRequests: 0,
+  preflightRequests: 0,
+  applyRequests: 0,
+  bytesUploaded: 0,
+  bytesDownloaded: 0,
+};
 
-  const response = await fetch('/api/edit/render', { method: 'POST', body: form });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(payload?.error ?? 'Could not render this PDF.');
-  }
-  const body = (await response.json()) as { pages: RenderedPage[] };
-  return body.pages;
+export function getEditorNetworkTelemetry(): EditorNetworkTelemetry {
+  return { ...networkTelemetry };
 }
 
-export async function renderEditorPages(
-  file: File,
-  pages?: PageSpec[],
-  dpi = 115,
-): Promise<RenderedPage[]> {
-  if (!pages || pages.length <= CHUNK_SIZE) {
-    return renderBatch(file, pages, dpi);
+export function resetEditorNetworkTelemetry(): void {
+  networkTelemetry.renderRequests = 0;
+  networkTelemetry.preflightRequests = 0;
+  networkTelemetry.applyRequests = 0;
+  networkTelemetry.bytesUploaded = 0;
+  networkTelemetry.bytesDownloaded = 0;
+}
+
+export async function preflightEditorDocument(file: File): Promise<DocumentPreflight> {
+  const form = new FormData();
+  form.append('file', file);
+  networkTelemetry.preflightRequests += 1;
+  networkTelemetry.bytesUploaded += file.size;
+
+  const response = await fetch('/api/edit/preflight', {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: form,
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? 'Could not inspect PDF document integrity.');
   }
-  const results: RenderedPage[] = [];
-  for (let index = 0; index < pages.length; index += CHUNK_SIZE) {
-    const batch = pages.slice(index, index + CHUNK_SIZE);
-    const rendered = await renderBatch(file, batch, dpi);
-    results.push(...rendered);
-  }
-  return results;
+  const rawText = await response.text();
+  networkTelemetry.bytesDownloaded += rawText.length;
+  const body = JSON.parse(rawText) as { preflight: DocumentPreflight };
+  return body.preflight;
 }
 
 export async function applyEditorChanges(file: File, operations: EditOperations): Promise<Blob> {
+  const opsJson = JSON.stringify(operations);
   const form = new FormData();
   form.append('file', file);
-  form.append('operations', JSON.stringify(operations));
+  form.append('operations', opsJson);
+  networkTelemetry.applyRequests += 1;
+  networkTelemetry.bytesUploaded += file.size + opsJson.length;
 
-  const response = await fetch('/api/edit/apply', { method: 'POST', body: form });
+  const response = await fetch('/api/edit/apply', {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: form,
+  });
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(payload?.error ?? 'Could not save your edits.');
   }
-  return response.blob();
-}
-
-export function blankPageImage(width: number, height: number): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#ffffff"/></svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  const blob = await response.blob();
+  networkTelemetry.bytesDownloaded += blob.size;
+  return blob;
 }

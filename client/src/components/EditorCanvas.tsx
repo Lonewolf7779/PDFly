@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -10,11 +11,14 @@ import type {
   Crop,
   EditorTool,
   ExistingTextBlock,
+  FormField,
   Point,
   RenderedPage,
   Signature,
   TextMask,
 } from '../editorTypes';
+import type { BrowserPdfSession, RenderPriority } from '../pdf/browserPdfEngine';
+import { computeResponsiveDisplayDimensions } from '../pdf/coordinates';
 
 type BoxDraftType =
   | 'rect'
@@ -23,7 +27,6 @@ type BoxDraftType =
   | 'underline'
   | 'strikethrough'
   | 'whiteout'
-  | 'redact'
   | 'line'
   | 'arrow'
   | 'link'
@@ -78,6 +81,10 @@ type Props = {
   pageNumber: number;
   totalPages: number;
   isActivePage: boolean;
+  pdfSession: BrowserPdfSession | null;
+  isWithinRenderWindow: boolean;
+  renderPriority: RenderPriority;
+  stageWidthPx?: number;
   annotations: Annotation[];
   selectedId: string | null;
   searchHighlightQuery?: string;
@@ -102,6 +109,8 @@ type Props = {
   onCommitHistory: () => void;
   onCropDraft: (crop: Crop | null) => void;
   onPlaceSignature: (pageId: string, point: Point) => void;
+  onPageMetadataLoaded?: (pageId: string, payload: { textBlocks: ExistingTextBlock[]; fields: FormField[] }) => void;
+  onRenderComplete?: (pageId: string, durationMs: number) => void;
 };
 
 const uid = () => `a-${Math.random().toString(36).slice(2, 10)}`;
@@ -246,6 +255,10 @@ export function EditorCanvas({
   pageNumber,
   totalPages,
   isActivePage,
+  pdfSession,
+  isWithinRenderWindow,
+  renderPriority,
+  stageWidthPx,
   annotations,
   selectedId,
   searchHighlightQuery,
@@ -270,21 +283,122 @@ export function EditorCanvas({
   onCommitHistory,
   onCropDraft,
   onPlaceSignature,
+  onPageMetadataLoaded,
+  onRenderComplete,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sessionRef = useRef<BrowserPdfSession | null>(pdfSession);
+  const pageIdRef = useRef<string>(page.id);
+  useEffect(() => {
+    sessionRef.current = pdfSession;
+    pageIdRef.current = page.id;
+  }, [pdfSession, page.id]);
+
   const [draft, setDraft] = useState<Draft | null>(null);
   const [dragAction, setDragAction] = useState<DragAction | null>(null);
   const [textDraft, setTextDraft] = useState<TextEditorState | null>(null);
   const [linkDraft, setLinkDraft] = useState<LinkEditorState | null>(null);
   const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
+  const renderGenerationRef = useRef(0);
+  const renderStateRef = useRef<'idle' | 'rendering' | 'rendered' | 'released' | 'cancelled'>('idle');
 
   const width = Math.max(1, page.width);
   const height = Math.max(1, page.height);
-  const aspect = width / height;
+  const { displayWidthPx: displayWidth, displayHeightPx: displayHeight } =
+    computeResponsiveDisplayDimensions(page.pageWidthPt, page.pageHeightPt, zoom, stageWidthPx);
 
-  const baseWidth = aspect >= 1 ? 820 : 680;
-  const displayWidth = Math.round(baseWidth * zoom);
-  const displayHeight = Math.round(displayWidth / aspect);
+  const cropKey = page.crop
+    ? `${page.crop.x.toFixed(4)},${page.crop.y.toFixed(4)},${page.crop.width.toFixed(4)},${page.crop.height.toFixed(4)}`
+    : 'full';
+
+  // Release canvas backing store deterministically when this page component unmounts
+  useEffect(() => {
+    return () => {
+      sessionRef.current?.releaseCanvasSlot(pageIdRef.current);
+    };
+  }, []);
+
+  // Prioritized, cancellable direct-to-canvas browser rendering & offscreen backing-store release
+  useEffect(() => {
+    if (!pdfSession || page.source === null) return;
+    const canvasEl = pdfCanvasRef.current;
+    if (!canvasEl) return;
+    if (!isWithinRenderWindow) {
+      pdfSession.releaseCanvasSlot(page.id);
+      renderStateRef.current = 'released';
+      canvasEl.dataset.renderGeneration = String(renderGenerationRef.current);
+      canvasEl.dataset.renderState = renderStateRef.current;
+      return;
+    }
+
+    let cancelled = false;
+    const generation = ++renderGenerationRef.current;
+    renderStateRef.current = 'rendering';
+    canvasEl.dataset.renderGeneration = String(generation);
+    canvasEl.dataset.renderState = renderStateRef.current;
+    void pdfSession
+      .renderPageToCanvas({
+        slotId: page.id,
+        sourceIndex: page.source,
+        canvas: canvasEl,
+        extraRotation: page.rotation ?? 0,
+        crop: page.crop,
+        displayWidthPx: displayWidth,
+        displayHeightPx: displayHeight,
+        priority: renderPriority,
+      })
+      .then((outcome) => {
+        if (cancelled) return;
+        renderStateRef.current = outcome.status === 'rendered' ? 'rendered' : 'cancelled';
+        canvasEl.dataset.renderGeneration = String(generation);
+        canvasEl.dataset.renderState = renderStateRef.current;
+        if (outcome.status === 'rendered') {
+          onRenderComplete?.(page.id, outcome.durationMs ?? 0);
+        }
+      })
+      .catch(() => {
+        /* Controlled session error surfaced at document level */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    pdfSession,
+    page.id,
+    page.source,
+    page.rotation,
+    cropKey,
+    displayWidth,
+    displayHeight,
+    isWithinRenderWindow,
+    renderPriority,
+  ]);
+
+  // Extract CTM-projected text layer & field bounds on demand when page enters render window
+  useEffect(() => {
+    if (!pdfSession || page.source === null || !isWithinRenderWindow) return;
+    let cancelled = false;
+    void pdfSession
+      .extractPageMetadata(page.source, page.id, page.rotation ?? 0, page.crop)
+      .then((meta) => {
+        if (!cancelled) {
+          onPageMetadataLoaded?.(page.id, {
+            textBlocks: meta.textBlocks,
+            fields: meta.fields,
+          });
+        }
+      })
+      .catch(() => {
+        /* Metadata extraction skipped on disposed/cancelled session */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfSession, page.id, page.source, page.rotation, cropKey, isWithinRenderWindow]);
 
   const scale = width / Math.max(1, page.pageWidthPt);
   const displayPtScale = displayWidth / Math.max(1, page.pageWidthPt);
@@ -711,7 +825,7 @@ export function EditorCanvas({
           url: 'https://',
           targetPage: Math.min(totalPages, pageNumber + 1),
         });
-      } else if (draft.type === 'whiteout' || draft.type === 'redact') {
+      } else if (draft.type === 'whiteout') {
         if (rect.width > 0.006 && rect.height > 0.006) {
           onAdd(
             {
@@ -719,7 +833,7 @@ export function EditorCanvas({
               type: 'whiteout',
               pageId: page.id,
               ...rect,
-              color: draft.type === 'redact' ? '#000000' : '#ffffff',
+              color: '#ffffff',
             },
             true,
           );
@@ -813,6 +927,8 @@ export function EditorCanvas({
     <div className={`editor-canvas-frame${isActivePage ? ' is-active-page' : ''}`}>
       <div
         ref={containerRef}
+        data-testid="editor-canvas"
+        data-page-id={page.id}
         className={`editor-canvas tool-${tool}${dragAction ? ' is-dragging-item' : ''}`}
         style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
         onPointerDown={handleDown}
@@ -821,11 +937,22 @@ export function EditorCanvas({
         onPointerCancel={handleUp}
         onDoubleClick={handleDoubleClick}
       >
-        <img
-          src={page.image}
-          alt={page.source === null ? 'Blank page' : `Page ${pageNumber}`}
-          draggable={false}
-        />
+        {page.source === null ? (
+          <div className="editor-blank-surface" aria-label="Blank page" />
+        ) : isWithinRenderWindow ? (
+          <canvas
+            ref={pdfCanvasRef}
+            className="editor-pdf-canvas"
+            aria-label={`Page ${pageNumber}`}
+          />
+        ) : (
+          <div
+            className="editor-canvas-placeholder"
+            aria-label={`Page ${pageNumber} offscreen placeholder`}
+          >
+            Page {pageNumber}
+          </div>
+        )}
 
         {/* Sejda-style Interactive Existing PDF Text Layer! */}
         {availableTextBlocks.map((block) => {
@@ -844,7 +971,11 @@ export function EditorCanvas({
                 height: `${block.boxHeight * 100}%`,
                 pointerEvents: tool === 'text' ? 'auto' : 'none',
               }}
-              title={tool === 'text' ? `Click to edit: "${block.text}"` : undefined}
+              title={
+                tool === 'text'
+                  ? `Click to visually mask & overlay text (original stream text remains selectable): "${block.text}"`
+                  : undefined
+              }
               onPointerEnter={() => setHoveredBlockId(block.id)}
               onPointerLeave={() => setHoveredBlockId((curr) => (curr === block.id ? null : curr))}
               onPointerDown={(e) => e.stopPropagation()}
@@ -856,7 +987,7 @@ export function EditorCanvas({
           );
         })}
 
-        <svg className="editor-svg-overlay" viewBox={`0 0 ${width} ${height}`}>
+        <svg className="editor-svg-overlay" data-testid="editor-svg-overlay" viewBox={`0 0 ${width} ${height}`}>
           {annotations.map((annotation) => {
             const selected = annotation.id === selectedId;
             const box = annotationBounds(annotation, page.pageWidthPt, page.pageHeightPt);
@@ -865,7 +996,7 @@ export function EditorCanvas({
             if (annotation.type === 'whiteout') {
               const fill = annotation.color ?? '#ffffff';
               return (
-                <g key={annotation.id}>
+                <g key={annotation.id} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <rect
                     x={annotation.x * width}
                     y={annotation.y * height}
@@ -892,7 +1023,7 @@ export function EditorCanvas({
 
             if (annotation.type === 'link') {
               return (
-                <g key={annotation.id}>
+                <g key={annotation.id} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <rect
                     x={annotation.x * width}
                     y={annotation.y * height}
@@ -920,7 +1051,7 @@ export function EditorCanvas({
 
             if (annotation.type === 'image') {
               return (
-                <g key={annotation.id} opacity={annotation.opacity ?? 1}>
+                <g key={annotation.id} opacity={annotation.opacity ?? 1} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <image
                     href={annotation.dataUrl}
                     x={annotation.x * width}
@@ -960,7 +1091,7 @@ export function EditorCanvas({
               const stH = annotation.height * height;
               const labelSize = Math.max(9, Math.min(stH * 0.48, (stW * 0.86) / Math.max(1, annotation.label.length * 0.62)));
               return (
-                <g key={annotation.id} opacity={annotation.opacity ?? 0.88}>
+                <g key={annotation.id} opacity={annotation.opacity ?? 0.88} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <rect
                     x={annotation.x * width}
                     y={annotation.y * height}
@@ -1004,7 +1135,7 @@ export function EditorCanvas({
               const s = Math.max(8, annotation.sizePt * scale);
               const sw = Math.max(1.8, s * 0.16);
               return (
-                <g key={annotation.id}>
+                <g key={annotation.id} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   {selected && (
                     <rect
                       x={box.x * width - 4}
@@ -1044,7 +1175,7 @@ export function EditorCanvas({
               const isBold = Boolean(annotation.bold) || annotation.font.includes('bold');
               const isItalic = Boolean(annotation.italic) || annotation.font.includes('italic');
               return (
-                <g key={annotation.id} opacity={annotation.opacity ?? 1}>
+                <g key={annotation.id} opacity={annotation.opacity ?? 1} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   {annotation.mask && (
                     <rect
                       x={annotation.mask.x * width}
@@ -1104,7 +1235,7 @@ export function EditorCanvas({
 
             if (annotation.type === 'field' || annotation.type === 'note') {
               return selected ? (
-                <g key={annotation.id}>
+                <g key={annotation.id} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <rect
                     x={box.x * width - 2}
                     y={box.y * height - 2}
@@ -1129,8 +1260,10 @@ export function EditorCanvas({
 
             if (annotation.type === 'highlight') {
               return (
-                <g key={annotation.id}>
+                <g key={annotation.id} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <rect
+                    data-testid="annotation-highlight"
+                    data-annotation-id={annotation.id}
                     x={annotation.x * width}
                     y={annotation.y * height}
                     width={annotation.width * width}
@@ -1161,7 +1294,7 @@ export function EditorCanvas({
                   ? (annotation.y + annotation.height) * height
                   : (annotation.y + annotation.height * 0.5) * height;
               return (
-                <g key={annotation.id}>
+                <g key={annotation.id} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <line
                     x1={annotation.x * width}
                     y1={lineY}
@@ -1189,7 +1322,7 @@ export function EditorCanvas({
             if (annotation.type === 'rect' || annotation.type === 'ellipse') {
               const op = annotation.opacity ?? 1;
               return (
-                <g key={annotation.id} opacity={op}>
+                <g key={annotation.id} opacity={op} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   {annotation.type === 'rect' ? (
                     <rect
                       x={annotation.x * width}
@@ -1249,7 +1382,7 @@ export function EditorCanvas({
               const head = Math.max(8, annStrokePx * 4);
               const wing = Math.PI / 7;
               return (
-                <g key={annotation.id} opacity={annotation.opacity ?? 1}>
+                <g key={annotation.id} opacity={annotation.opacity ?? 1} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                   <g stroke={annotation.color} strokeWidth={annStrokePx} strokeLinecap="round" fill="none">
                     <line x1={x1} y1={y1} x2={x2} y2={y2} />
                     {annotation.type === 'arrow' && (
@@ -1277,7 +1410,7 @@ export function EditorCanvas({
 
             const points = annotation.points.map((point) => `${point.x * width},${point.y * height}`).join(' ');
             return (
-              <g key={annotation.id} opacity={annotation.opacity ?? 1}>
+              <g key={annotation.id} opacity={annotation.opacity ?? 1} data-testid={`annotation-${annotation.type}`} data-annotation-id={annotation.id} data-annotation-type={annotation.type}>
                 <polyline
                   points={points}
                   fill="none"
@@ -1310,11 +1443,9 @@ export function EditorCanvas({
               color={
                 draft.type === 'crop' || draft.type === 'link'
                   ? '#2563eb'
-                  : draft.type === 'redact'
-                    ? '#000000'
-                    : draft.type === 'whiteout'
-                      ? '#94a3b8'
-                      : color
+                  : draft.type === 'whiteout'
+                    ? '#94a3b8'
+                    : color
               }
               fillColor={fillColor}
               strokePx={strokePx}
@@ -1566,10 +1697,10 @@ export function EditorCanvas({
                 <button
                   type="button"
                   className="sejda-mini-btn danger"
-                  title="Erase original PDF text completely"
+                  title="Mask original text visually (underlying text remains selectable; use Redact PDF for permanent removal)"
                   onClick={() => commitText(true)}
                 >
-                  <Trash2 size={12} /> Erase text
+                  <Trash2 size={12} /> Mask text
                 </button>
               )}
               <button type="button" className="sejda-mini-btn" onClick={() => setTextDraft(null)}>
@@ -1642,16 +1773,14 @@ function DraftShape({
           ? color
           : draft.type === 'whiteout'
             ? '#ffffff'
-            : draft.type === 'redact'
-              ? '#000000'
-              : draft.type === 'link'
-                ? 'rgba(37, 99, 235, 0.12)'
-                : fillColor || 'none'
+            : draft.type === 'link'
+              ? 'rgba(37, 99, 235, 0.12)'
+              : fillColor || 'none'
       }
       opacity={draft.type === 'highlight' ? 0.35 : 1}
       stroke={color}
       strokeWidth={
-        draft.type === 'crop' || draft.type === 'whiteout' || draft.type === 'redact' || draft.type === 'link'
+        draft.type === 'crop' || draft.type === 'whiteout' || draft.type === 'link'
           ? 2
           : strokePx
       }

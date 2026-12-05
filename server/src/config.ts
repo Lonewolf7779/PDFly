@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 
 function numericEnv(name: string, fallback: number): number {
@@ -65,6 +66,12 @@ export const config = {
   queueDriver,
   workerInline: boolEnv('WORKER_INLINE', queueDriver === 'memory'),
   workerConcurrency: numericEnv('WORKER_CONCURRENCY', 2),
+  workerSandboxDir: path.resolve(
+    process.env.WORKER_SANDBOX_DIR ?? path.join(os.tmpdir(), 'pdfly-worker-sandbox'),
+  ),
+  workerMaxMemoryMb: numericEnv('WORKER_MAX_MEMORY_MB', 1024),
+  workerMaxTasksPerChild: numericEnv('WORKER_MAX_TASKS_PER_CHILD', 50),
+  jobSecretKey: (process.env.JOB_SECRET_KEY ?? '').trim(),
   redisUrl: process.env.REDIS_URL ?? '',
   requireDurableInfra: boolEnv('REQUIRE_DURABLE_INFRA', false),
 
@@ -86,6 +93,7 @@ export const config = {
   freeMonthlyJobQuota: numericEnv('FREE_MONTHLY_JOB_QUOTA', 250),
   freeMonthlyBytesQuota: numericEnv('FREE_MONTHLY_BYTES_QUOTA_MB', 2000) * 1024 * 1024,
   requireAuthForJobs: boolEnv('REQUIRE_AUTH_FOR_JOBS', false),
+  enableLegacyEditRender: boolEnv('LEGACY_EDIT_RENDER_ENABLED', !isProduction),
 
   clamavHost: process.env.CLAMAV_HOST ?? '',
   clamavPort: numericEnv('CLAMAV_PORT', 3310),

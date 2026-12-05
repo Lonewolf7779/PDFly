@@ -117,7 +117,7 @@ export function LegalPage({
             </p>
             <h2>What Makes PDFly Different</h2>
             <ul>
-              <li><strong>True In-Place PDF Editor:</strong> Click directly on existing PDF text to edit words in place, Find &amp; Replace across pages, add clickable links, sign and annotate.</li>
+              <li><strong>Visual PDF Editor:</strong> Click on existing PDF text to visually mask and replace words, Find &amp; Replace across pages, add clickable links, sign and annotate (use our dedicated Redact PDF tool when permanent stream removal is required).</li>
               <li><strong>30 Complete PDF Utilities:</strong> From Target-KB Compression (100 KB / 200 KB for online portals) to Word, Excel, PowerPoint, OCR, Password Protection and Permanent Redaction.</li>
               <li><strong>Private by Design:</strong> Inputs are wiped right after processing, and outputs auto-expire cleanly.</li>
             </ul>

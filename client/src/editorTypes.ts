@@ -24,6 +24,7 @@ export type ExistingTextBlock = {
   boxHeight: number;
   fontSize: number;
   font: 'helvetica' | 'times' | 'courier';
+  angleDeg?: number;
 };
 
 type BaseAnnotation = { id: string; pageId: string };
@@ -103,7 +104,7 @@ export type FormField = {
 };
 
 export type RenderedPage = PageSpec & {
-  image: string;
+  image?: string;
   width: number;
   height: number;
   pageWidthPt: number;
@@ -129,7 +130,6 @@ export type EditorTool =
   | 'image'
   | 'sign'
   | 'whiteout'
-  | 'redact'
   | 'highlight'
   | 'underline'
   | 'strikethrough'
@@ -145,4 +145,54 @@ export type EditorTool =
 export type Signature = {
   dataUrl: string;
   aspectRatio: number;
+};
+
+export type DocumentPreflightRestrictions = {
+  canModify: boolean;
+  canModifyInteractiveFields: boolean;
+  canReorderPages: boolean;
+  canDeletePages: boolean;
+  canDuplicatePages: boolean;
+  canInsertBlankPages: boolean;
+  blockedReasonCode?:
+    | 'ENCRYPTED_PDF_UNSUPPORTED'
+    | 'SIGNED_PDF_EDITING_UNSUPPORTED'
+    | 'UNSUPPORTED_PDF_STRUCTURE';
+  warnings: string[];
+};
+
+export type DocumentPreflight = {
+  pageCount: number;
+  isEncrypted: boolean;
+  inspectionComplete: boolean;
+  hasAcroForm: boolean;
+  acroFormFieldCount: number;
+  acroFormFieldTypes: string[];
+  hasXfaForm: boolean;
+  hasDigitalSignature: boolean;
+  signatureFieldCount: number;
+  signatureDictCount: number;
+  hasByteRange: boolean;
+  hasCertificationSignature: boolean;
+  docMdpPermission: 1 | 2 | 3 | null;
+  hasFieldMdp: boolean;
+  hasOutlines: boolean;
+  outlineCount: number;
+  hasNamedDestinations: boolean;
+  hasEmbeddedAttachments: boolean;
+  hasStructTree: boolean;
+  hasMarkInfo: boolean;
+  isMarkedContent: boolean;
+  hasPageLabels: boolean;
+  hasOptionalContent: boolean;
+  existingAnnotationCount: number;
+  existingAnnotationSubtypes: string[];
+  hasInternalLinkDestinations: boolean;
+  hasIntegerDestinations: boolean;
+  hasEmbeddedRasterImages: boolean;
+  rasterImageCount: number;
+  hasJavaScriptActions: boolean;
+  hasUnsupportedCollection: boolean;
+  restrictions: DocumentPreflightRestrictions;
+  inspectionNote: string;
 };

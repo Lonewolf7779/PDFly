@@ -74,6 +74,56 @@ class MemoryAccountStore implements AccountStore {
     return { ...updated };
   }
 
+  async reserveUsage(
+    key: string,
+    period: string,
+    jobs: number,
+    bytes: number,
+    maxJobs: number,
+    maxBytes: number,
+  ): Promise<{ reserved: boolean; record: UsageRecord }> {
+    const mapKey = usageKey(key, period);
+    const current = this.usage.get(mapKey) ?? {
+      key,
+      period,
+      jobs: 0,
+      bytes: 0,
+      updatedAt: 0,
+    };
+    if (current.jobs + jobs > maxJobs || current.bytes + bytes > maxBytes) {
+      return { reserved: false, record: { ...current } };
+    }
+    const updated: UsageRecord = {
+      ...current,
+      jobs: current.jobs + jobs,
+      bytes: current.bytes + bytes,
+      updatedAt: Date.now(),
+    };
+    this.usage.set(mapKey, updated);
+    return { reserved: true, record: { ...updated } };
+  }
+
+  async releaseUsage(
+    key: string,
+    period: string,
+    jobs: number,
+    bytes: number,
+  ): Promise<UsageRecord> {
+    const mapKey = usageKey(key, period);
+    const current = this.usage.get(mapKey);
+    if (!current) {
+      return { key, period, jobs: 0, bytes: 0, updatedAt: Date.now() };
+    }
+    const updated: UsageRecord = {
+      ...current,
+      jobs: Math.max(0, current.jobs - jobs),
+      bytes: Math.max(0, current.bytes - bytes),
+      updatedAt: Date.now(),
+    };
+    this.usage.set(mapKey, updated);
+    return { ...updated };
+  }
+
   async close(): Promise<void> {}
 }
 
@@ -217,6 +267,80 @@ class PostgresAccountStore implements AccountStore {
        RETURNING subject_key, period, jobs, bytes, updated_at`,
       [key, period, jobs, bytes, updatedAt],
     );
+    const row = result.rows[0];
+    return {
+      key: row.subject_key,
+      period: row.period,
+      jobs: Number(row.jobs),
+      bytes: Number(row.bytes),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  async reserveUsage(
+    key: string,
+    period: string,
+    jobs: number,
+    bytes: number,
+    maxJobs: number,
+    maxBytes: number,
+  ): Promise<{ reserved: boolean; record: UsageRecord }> {
+    const updatedAt = Date.now();
+    const result = await this.pool.query(
+      `INSERT INTO pdfly_usage (subject_key, period, jobs, bytes, updated_at)
+       SELECT $1, $2, $3::integer, $4::bigint, $5::bigint
+       WHERE $3::integer <= $6::integer AND $4::bigint <= $7::bigint
+       ON CONFLICT (subject_key, period) DO UPDATE SET
+         jobs = pdfly_usage.jobs + EXCLUDED.jobs,
+         bytes = pdfly_usage.bytes + EXCLUDED.bytes,
+         updated_at = EXCLUDED.updated_at
+       WHERE pdfly_usage.jobs + EXCLUDED.jobs <= $6::integer
+         AND pdfly_usage.bytes + EXCLUDED.bytes <= $7::bigint
+       RETURNING subject_key, period, jobs, bytes, updated_at`,
+      [key, period, jobs, bytes, updatedAt, maxJobs, maxBytes],
+    );
+    if (!result.rowCount) {
+      const existing = (await this.getUsage(key, period)) ?? {
+        key,
+        period,
+        jobs: 0,
+        bytes: 0,
+        updatedAt,
+      };
+      return { reserved: false, record: existing };
+    }
+    const row = result.rows[0];
+    return {
+      reserved: true,
+      record: {
+        key: row.subject_key,
+        period: row.period,
+        jobs: Number(row.jobs),
+        bytes: Number(row.bytes),
+        updatedAt: Number(row.updated_at),
+      },
+    };
+  }
+
+  async releaseUsage(
+    key: string,
+    period: string,
+    jobs: number,
+    bytes: number,
+  ): Promise<UsageRecord> {
+    const updatedAt = Date.now();
+    const result = await this.pool.query(
+      `UPDATE pdfly_usage
+       SET jobs = GREATEST(0, jobs - $3::integer),
+           bytes = GREATEST(0, bytes - $4::bigint),
+           updated_at = $5::bigint
+       WHERE subject_key = $1 AND period = $2
+       RETURNING subject_key, period, jobs, bytes, updated_at`,
+      [key, period, jobs, bytes, updatedAt],
+    );
+    if (!result.rowCount) {
+      return { key, period, jobs: 0, bytes: 0, updatedAt };
+    }
     const row = result.rows[0];
     return {
       key: row.subject_key,

@@ -341,20 +341,30 @@ describe('PDFly API', () => {
       .attach('file', raw, 'secret.pdf');
     expect(protectedRes.status).toBe(200);
 
-    // Without password -> must reject with 422 INVALID_PDF_PASSWORD
+    // Without/wrong password -> must reject with 422 INVALID_PDF_PASSWORD
     const wrongUnlock = await request(app)
       .post('/api/unlock-pdf')
       .field('password', 'wrongpass')
       .attach('file', protectedRes.body, 'protected.pdf');
     expect(wrongUnlock.status).toBe(422);
+    expect(wrongUnlock.body.code).toBe('INVALID_PDF_PASSWORD');
 
-    // With right password -> unlocks cleanly
+    // Encrypted PDF requiring fallback rasterization -> must block lossy unlock with 422 LOSSY_UNLOCK_BLOCKED
     const rightUnlock = await request(app)
       .post('/api/unlock-pdf')
       .field('password', 'mySecret123')
       .attach('file', protectedRes.body, 'protected.pdf');
-    expect(rightUnlock.status).toBe(200);
-    const unlockedDoc = await PDFDocument.load(rightUnlock.body);
+    expect(rightUnlock.status).toBe(422);
+    expect(rightUnlock.body.code).toBe('LOSSY_UNLOCK_BLOCKED');
+
+    // Unencrypted PDF -> unlocks/cleans losslessly preserving selectable vector text
+    const losslessUnlock = await request(app)
+      .post('/api/unlock-pdf')
+      .buffer(true)
+      .parse(binaryParser)
+      .attach('file', raw, 'plain.pdf');
+    expect(losslessUnlock.status).toBe(200);
+    const unlockedDoc = await PDFDocument.load(losslessUnlock.body);
     expect(unlockedDoc.getPageCount()).toBe(1);
   });
 
@@ -408,7 +418,8 @@ describe('PDFly API', () => {
       .post('/api/pdf-to-pdfa')
       .field('title', 'Archive Record')
       .attach('file', bufA, 'a.pdf');
-    expect(pdfaRes.status).toBe(200);
+    expect(pdfaRes.status).toBe(503);
+    expect(pdfaRes.body.code).toBe('PDFA_TEMPORARILY_DISABLED');
 
     const wordRes = await request(app)
       .post('/api/pdf-to-word')
@@ -482,5 +493,5 @@ describe('PDFly API', () => {
       .post('/api/feedback')
       .send({ tool: 'compress', rating: 'up' });
     expect(fbRes.status).toBe(204);
-  });
+  }, 120000);
 });

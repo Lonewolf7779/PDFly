@@ -7,7 +7,7 @@ A full-stack, self-hostable PDF SaaS platform featuring **30 PDF tools**, a **Se
 ## Complete 30-Tool Suite
 
 ### Edit & Sign (5)
-- **Edit PDF (`/edit-pdf`)** — Hover & click existing PDF text to edit words directly in place (auto-masks original glyphs while matching baseline, font family & point size), **Global Find & Replace** across pages, clickable external/internal `/Link` annotations, fillable forms & quick marks (`✓`, `✗`, `•`), rubber stamps, shapes (rectangle, ellipse, line, arrow), highlights/underline/strikeout, whiteout & blackout redaction, sticky notes, zoom (`50%–225%`), undo/redo, page rotation/duplication, and **automatic high-DPI canvas fallback for Unicode / Indic scripts (`₹`, Hindi, etc.)**.
+- **Edit PDF (`/edit-pdf`)** — Hover & click existing PDF text to visually mask & replace words in place, **Global Find & Replace** across pages, clickable external/internal `/Link` annotations, fillable forms & quick marks (`✓`, `✗`, `•`), rubber stamps, shapes (rectangle, ellipse, line, arrow), highlights/underline/strikeout, visual whiteout masking (with direct handoff to `/redact-pdf` for permanent stream removal), sticky notes, zoom (`50%–225%`), undo/redo, page rotation/duplication, and **high-DPI canvas fallback for Unicode / Indic scripts (`₹`, Hindi, etc.)**.
 - **Sign PDF (`/sign-pdf`)** — Draw, type, or upload handwritten ink signatures (with automatic white-background removal) and stamp, resize, or copy them across all pages.
 - **Page Numbers (`/page-numbers`)** — Header/footer numbering (`Page 1 of N`, `1 / N`, etc.) with custom start number and margins.
 - **Header & Footer (`/header-footer`)** — Bates-style running headers & footers supporting `{page}`, `{total}`, and `{date}` variables.
@@ -36,12 +36,12 @@ A full-stack, self-hostable PDF SaaS platform featuring **30 PDF tools**, a **Se
 - **OCR PDF (`/ocr-pdf`)** — `tesseract.js` Optical Character Recognition (`eng`, `hin`, `guj`, `mar`, `tam`, `tel`, `ben`, `spa`, `fra`, `deu`) outputting searchable PDFs (invisible selectable text layer) or `.txt`.
 - **Compare PDF (`/compare-pdf`)** — Compares two PDFs page-by-page and generates a color-coded diff report.
 - **Repair PDF (`/repair-pdf`)** — Salvages readable page streams from damaged or corrupt-XRef PDFs.
-- **PDF to PDF/A (`/pdf-to-pdfa`)** — Embeds ISO 19005-1 (`PDF/A-1b`) XMP metadata and archival identifiers.
+- **PDF to PDF/A (`/pdf-to-pdfa`)** — Route preserved; output generation is **temporarily gated (`503 PDFA_TEMPORARILY_DISABLED`)** pending full font embedding, ICC `/OutputIntents`, and automated `veraPDF` validation.
 
 ### PDF Security (6)
-- **Protect PDF (`/protect-pdf`)** — Standard 128-bit RC4 (`V=2, R=3`) PDF encryption with open/owner passwords and print/copy permission flags.
-- **Unlock PDF (`/unlock-pdf`)** — Unlocks 40-bit, 128-bit, and AES-256 encrypted PDFs when given the password (or strips owner-only locks).
-- **Redact PDF (`/redact-pdf`)** — **True permanent redaction**: locates target words, emails, phone numbers, and ID patterns, burns solid black redaction boxes onto rasterized pages, and destroys the underlying text streams completely (verified in automated tests against both raw bytes and text extraction).
+- **Protect PDF (`/protect-pdf`)** — Standard 128-bit RC4 (`V=2, R=3`) PDF encryption with open/owner passwords and print/copy permission flags (AES-256 `R=6` planned via QPDF).
+- **Unlock PDF (`/unlock-pdf`)** — Preserves lossless vector output on unencrypted PDFs and validates passwords; **blocks silent lossy rasterization (`422 LOSSY_UNLOCK_BLOCKED`)** on encrypted streams pending lossless QPDF integration.
+- **Redact PDF (`/redact-pdf`)** — **Hardened permanent redaction** for digital PDFs: reconstructs baselines across split spans & adjacent elements, transforms rotated glyph/form quads via viewport matrices, flattens pages to destroy underlying text streams/metadata/forms, and fails safely (`422`) when targets cannot be located or pages are un-OCRed scans.
 - **Watermark PDF (`/watermark-pdf`)** — Diagonal, centered, header/footer, or tiled watermarks with opacity and color controls.
 - **Flatten & Grayscale (`/flatten-pdf`)** — Flattens interactive AcroForm fields or locks entire pages as scan-style / grayscale PDFs.
 - **Edit / Strip Metadata (`/edit-pdf-metadata`)** — Set Title, Author, Subject & Keywords, or wipe all metadata for privacy.

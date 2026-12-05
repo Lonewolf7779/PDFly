@@ -1,13 +1,28 @@
 import type IORedis from 'ioredis';
 import { config } from '../config';
 import { createRedisConnection } from './redis';
-import type { JobRecord } from './types';
+import type { JobRecord, JobStatus } from './types';
 
 export interface JobStore {
   create(record: JobRecord): Promise<void>;
   get(id: string): Promise<JobRecord | null>;
   update(id: string, patch: Partial<JobRecord>): Promise<JobRecord | null>;
   delete(id: string): Promise<void>;
+}
+
+const TERMINAL_STATUSES = new Set<JobStatus>(['completed', 'failed', 'cancelled']);
+
+function isTransitionAllowed(from: JobStatus, to: JobStatus | undefined): boolean {
+  if (to === 'processing') return from === 'queued';
+  if (!to || from === to) return true;
+  if (TERMINAL_STATUSES.has(from)) return false;
+  if (from === 'queued') {
+    return to === 'failed' || to === 'cancelled';
+  }
+  if (from === 'processing') {
+    return to === 'completed' || to === 'failed' || to === 'cancelled';
+  }
+  return false;
 }
 
 export class MemoryJobStore implements JobStore {
@@ -17,7 +32,7 @@ export class MemoryJobStore implements JobStore {
     this.items.set(record.id, record);
   }
 
-  async get(id: string): Promise<JobRecord | null> {
+  private lookup(id: string): JobRecord | null {
     const record = this.items.get(id);
     if (!record) return null;
     if (record.expiresAt <= Date.now()) {
@@ -27,9 +42,14 @@ export class MemoryJobStore implements JobStore {
     return record;
   }
 
+  async get(id: string): Promise<JobRecord | null> { return this.lookup(id); }
+
   async update(id: string, patch: Partial<JobRecord>): Promise<JobRecord | null> {
-    const current = await this.get(id);
+    const current = this.lookup(id);
     if (!current) return null;
+    if (!isTransitionAllowed(current.status, patch.status)) {
+      return null;
+    }
     const next = { ...current, ...patch, updatedAt: Date.now() };
     this.items.set(id, next);
     return next;
@@ -74,6 +94,9 @@ class RedisJobStore implements JobStore {
   async update(id: string, patch: Partial<JobRecord>): Promise<JobRecord | null> {
     const current = await this.get(id);
     if (!current) return null;
+    if (!isTransitionAllowed(current.status, patch.status)) {
+      return null;
+    }
     const next = { ...current, ...patch, updatedAt: Date.now() };
     await this.redis.set(this.key(id), JSON.stringify(next), 'EX', this.ttlSeconds(next));
     return next;

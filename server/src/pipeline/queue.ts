@@ -1,6 +1,7 @@
 import { Queue, Worker } from 'bullmq';
 import type IORedis from 'ioredis';
 import { config } from '../config';
+import { AppError } from '../errors';
 import { logger, serializeError } from '../logger';
 import { createRedisConnection } from './redis';
 
@@ -8,6 +9,7 @@ export type JobHandler = (jobId: string) => Promise<void>;
 
 export interface JobQueue {
   enqueue(jobId: string): Promise<void>;
+  remove(jobId: string): Promise<void>;
   start(handler: JobHandler): void;
   close(): Promise<void>;
   healthCheck(): Promise<boolean>;
@@ -15,18 +17,29 @@ export interface JobQueue {
 
 const QUEUE_NAME = 'pdfly-jobs';
 
-class MemoryJobQueue implements JobQueue {
+export class MemoryJobQueue implements JobQueue {
   private readonly pending: string[] = [];
   private active = 0;
   private handler?: JobHandler;
   private closed = false;
 
-  constructor(private readonly concurrency: number) {}
+  constructor(
+    private readonly concurrency: number,
+    private readonly maxQueued: number = config.maxQueuedJobs,
+  ) {}
 
   async enqueue(jobId: string): Promise<void> {
-    if (this.closed) throw new Error('Job queue is closed.');
+    if (this.closed) throw new AppError('Job queue is closed.', 503, 'SERVICE_UNAVAILABLE');
+    if (this.pending.length >= this.maxQueued) {
+      throw new AppError('The service is busy. Please try again shortly.', 503, 'QUEUE_FULL');
+    }
     this.pending.push(jobId);
     this.pump();
+  }
+
+  async remove(jobId: string): Promise<void> {
+    const idx = this.pending.indexOf(jobId);
+    if (idx >= 0) this.pending.splice(idx, 1);
   }
 
   start(handler: JobHandler): void {
@@ -69,12 +82,20 @@ class RedisJobQueue implements JobQueue {
   private readonly connection: IORedis;
   private worker?: Worker;
 
-  constructor(private readonly concurrency: number) {
+  constructor(
+    private readonly concurrency: number,
+    private readonly maxQueued: number = config.maxQueuedJobs,
+  ) {
     this.connection = createRedisConnection();
     this.queue = new Queue(QUEUE_NAME, { connection: this.connection });
   }
 
   async enqueue(jobId: string): Promise<void> {
+    if (this.connection.status !== 'ready') throw new AppError('Queue unavailable.', 503, 'QUEUE_UNAVAILABLE');
+    const waiting = await this.queue.getWaitingCount();
+    if (waiting >= this.maxQueued) {
+      throw new AppError('The service is busy. Please try again shortly.', 503, 'QUEUE_FULL');
+    }
     await this.queue.add(
       'process',
       { jobId },
@@ -87,9 +108,16 @@ class RedisJobQueue implements JobQueue {
     );
   }
 
+  async remove(jobId: string): Promise<void> {
+    const job = await this.queue.getJob(jobId).catch(() => null);
+    if (job) {
+      await job.remove().catch(() => undefined);
+    }
+  }
+
   start(handler: JobHandler): void {
     if (this.worker) return;
-    const connection: IORedis = createRedisConnection();
+    const connection: IORedis = createRedisConnection('worker');
     this.worker = new Worker(
       QUEUE_NAME,
       async (job) => {
@@ -126,10 +154,10 @@ class RedisJobQueue implements JobQueue {
 
 export function createJobQueue(): JobQueue {
   if (config.queueDriver === 'redis') {
-    return new RedisJobQueue(config.workerConcurrency);
+    return new RedisJobQueue(config.workerConcurrency, config.maxQueuedJobs);
   }
   if (!config.workerInline) {
     throw new Error('WORKER_INLINE must be true when QUEUE_DRIVER=memory.');
   }
-  return new MemoryJobQueue(config.workerConcurrency);
+  return new MemoryJobQueue(config.workerConcurrency, config.maxQueuedJobs);
 }

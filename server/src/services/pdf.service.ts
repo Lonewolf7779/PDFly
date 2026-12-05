@@ -1,7 +1,16 @@
 import { createCanvas } from '@napi-rs/canvas';
 import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
+import { config } from '../config';
 import { AppError, assert } from '../errors';
-import { clampCanvasDimensions, MAX_PDF_PAGES, safeSharp } from '../security/guards';
+import {
+  MAX_EXTRACTED_TEXT_BYTES,
+  MAX_PDF_PAGES,
+  MAX_SPLIT_OUTPUT_PAGES,
+  RenderBudgetTracker,
+  safeSharp,
+  validatePageDimensionsPt,
+  validatePdfViewBox,
+} from '../security/guards';
 import { baseName, hasSignature, isImage } from '../utils/files';
 import {
   parseOrderedPageSelection,
@@ -33,28 +42,33 @@ const PDF_MIME = 'application/pdf';
 
 export async function loadPdf(file: UploadedFile): Promise<PDFDocument> {
   if (!hasSignature(file.buffer, 'pdf')) {
-    throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
+    throw new AppError('Uploaded file is not a valid PDF document.', 415, 'INVALID_PDF');
   }
   let doc: PDFDocument;
   try {
     doc = await PDFDocument.load(file.buffer);
   } catch {
     throw new AppError(
-      `Could not read "${file.originalname}". It may be password-protected or corrupted.`,
+      'Could not read this PDF document. It may be password-protected or corrupted.',
       422,
+      'UNREADABLE_PDF',
     );
   }
   let pageCount = 0;
   try {
     pageCount = doc.getPageCount();
   } catch {
-    throw new AppError(`Could not read pages in "${file.originalname}". It may be corrupted.`, 422);
+    throw new AppError('Could not read pages in this PDF document. It may be corrupted.', 422, 'CORRUPT_PDF');
   }
   if (pageCount === 0) {
-    throw new AppError(`"${file.originalname}" contains no readable PDF pages or is corrupted.`, 422);
+    throw new AppError('This PDF document contains no readable pages or is corrupted.', 422, 'EMPTY_PDF');
   }
   if (pageCount > MAX_PDF_PAGES) {
     throw new AppError(`PDFs with more than ${MAX_PDF_PAGES} pages are not supported.`, 413, 'TOO_MANY_PAGES');
+  }
+  for (let i = 0; i < pageCount; i += 1) {
+    const media = doc.getPage(i).getMediaBox();
+    validatePageDimensionsPt(media.width, media.height);
   }
   return doc;
 }
@@ -71,8 +85,17 @@ export async function mergePdfs(files: UploadedFile[]): Promise<OutputFile> {
   assert(files.length >= 2, 'Select at least two PDF files to merge.');
 
   const merged = await PDFDocument.create();
+  let totalPages = 0;
   for (const file of files) {
     const source = await loadPdf(file);
+    totalPages += source.getPageCount();
+    if (totalPages > MAX_PDF_PAGES) {
+      throw new AppError(
+        `Combined PDF cannot exceed ${MAX_PDF_PAGES} total pages.`,
+        413,
+        'TOO_MANY_PAGES',
+      );
+    }
     const copied = await merged.copyPages(source, source.getPageIndices());
     copied.forEach((page) => merged.addPage(page));
   }
@@ -94,6 +117,18 @@ export async function splitPdf(
     options.mode === 'ranges'
       ? parseRangeGroups(options.selection, total)
       : parsePageSelection(options.selection || `1-${total}`, total).map((page) => [page]);
+
+  if (groups.length > MAX_PDF_PAGES) {
+    throw new AppError(`Split cannot produce more than ${MAX_PDF_PAGES} output files.`, 413, 'TOO_MANY_PAGES');
+  }
+  const totalRequestedPages = groups.reduce((sum, g) => sum + g.length, 0);
+  if (totalRequestedPages > MAX_SPLIT_OUTPUT_PAGES) {
+    throw new AppError(
+      `Split selection expands beyond the ${MAX_SPLIT_OUTPUT_PAGES}-page safety budget.`,
+      413,
+      'TOO_MANY_PAGES',
+    );
+  }
 
   const results: OutputFile[] = [];
   for (const group of groups) {
@@ -178,15 +213,29 @@ const PAGE_SIZES = {
 
 export async function imagesToPdf(files: UploadedFile[], options: ImageOptions): Promise<OutputFile> {
   assert(files.length >= 1, 'Select at least one image.');
+  if (files.length > MAX_PDF_PAGES) {
+    throw new AppError(`Cannot combine more than ${MAX_PDF_PAGES} images.`, 413, 'TOO_MANY_PAGES');
+  }
+  const renderBudget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
   const document = await PDFDocument.create();
 
   for (const file of files) {
-    assert(isImage(file.buffer), `"${file.originalname}" is not a supported image (JPEG, PNG or WebP).`, 415);
+    renderBudget.assertWithinDeadline();
+    assert(isImage(file.buffer), 'Uploaded file is not a supported image (JPEG, PNG or WebP).', 415);
 
     const metadata = await safeSharp(file.buffer).metadata();
     const width = metadata.width ?? 0;
     const height = metadata.height ?? 0;
-    assert(width > 0 && height > 0, `Could not read image "${file.originalname}".`, 422);
+    assert(width > 0 && height > 0, 'Could not decode uploaded image dimensions.', 422);
+    if (renderBudget.totalPixels + width * height > 240_000_000) {
+      throw new AppError(
+        'Aggregate uploaded image resolution exceeds the per-job memory budget.',
+        413,
+        'RENDER_BUDGET_EXCEEDED',
+      );
+    }
+    // Account image decode pixels against render budget
+    renderBudget.reserveCanvas(Math.min(4096, width), Math.min(3072, Math.max(1, Math.round((height * Math.min(4096, width)) / width))));
 
     const jpeg = await safeSharp(file.buffer)
       .rotate()
@@ -216,10 +265,10 @@ export async function imagesToPdf(files: UploadedFile[], options: ImageOptions):
       [contentWidth, contentHeight] = [contentHeight, contentWidth];
     }
 
-    const page = document.addPage([
-      contentWidth + options.margin * 2,
-      contentHeight + options.margin * 2,
-    ]);
+    const pageW = contentWidth + options.margin * 2;
+    const pageH = contentHeight + options.margin * 2;
+    validatePageDimensionsPt(pageW, pageH);
+    const page = document.addPage([pageW, pageH]);
     const scale = Math.min(contentWidth / image.width, contentHeight / image.height);
     const drawWidth = image.width * scale;
     const drawHeight = image.height * scale;
@@ -249,10 +298,11 @@ export async function pdfToImages(
   options: PdfToImagesOptions,
 ): Promise<OutputFile> {
   if (!hasSignature(file.buffer, 'pdf')) {
-    throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
+    throw new AppError('Uploaded file is not a valid PDF document.', 415, 'INVALID_PDF');
   }
+  const renderBudget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
   const pdfjs = await getPdfjs();
-  const factory = createPdfCanvasFactory();
+  const factory = createPdfCanvasFactory(renderBudget);
 
   let document;
   try {
@@ -262,21 +312,26 @@ export async function pdfToImages(
       useSystemFonts: true,
       disableFontFace: false,
     }).promise;
-  } catch {
+  } catch (err) {
+    if (err instanceof AppError) throw err;
     throw new AppError(
-      `Could not read "${file.originalname}". It may be password-protected or corrupted.`,
+      'Could not read this PDF document. It may be password-protected or corrupted.',
       422,
+      'UNREADABLE_PDF',
     );
   }
 
-  if (document.numPages === 0) throw new AppError('This PDF has no pages.', 422);
+  if (document.numPages === 0) throw new AppError('This PDF has no pages.', 422, 'EMPTY_PDF');
+  if (document.numPages > MAX_PDF_PAGES) {
+    throw new AppError(`PDFs with more than ${MAX_PDF_PAGES} pages are not supported.`, 413, 'TOO_MANY_PAGES');
+  }
 
   const indices = options.selection.trim()
     ? parsePageSelection(options.selection, document.numPages)
     : Array.from({ length: document.numPages }, (_, index) => index);
 
   if (indices.length > 100) {
-    throw new AppError('Convert at most 100 pages per job.');
+    throw new AppError('Convert at most 100 pages per job.', 413, 'TOO_MANY_PAGES');
   }
 
   const scale = options.dpi / 72;
@@ -285,11 +340,10 @@ export async function pdfToImages(
 
   for (const index of indices) {
     const page = await document.getPage(index + 1);
-    const rawViewport = page.getViewport({ scale });
-    const clamped = clampCanvasDimensions(rawViewport.width, rawViewport.height);
-    const viewport =
-      clamped.scaleFactor < 1 ? page.getViewport({ scale: scale * clamped.scaleFactor }) : rawViewport;
-    const canvas = createCanvas(clamped.width, clamped.height);
+    validatePdfViewBox(page.view);
+    const viewport = page.getViewport({ scale });
+    const dims = renderBudget.reserveCanvas(viewport.width, viewport.height);
+    const canvas = createCanvas(dims.width, dims.height);
     const context = canvas.getContext('2d');
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -533,10 +587,11 @@ export async function flattenPdf(
   }
 
   if (!hasSignature(file.buffer, 'pdf')) {
-    throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
+    throw new AppError('Uploaded file is not a valid PDF document.', 415, 'INVALID_PDF');
   }
+  const renderBudget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
   const pdfjs = await getPdfjs();
-  const factory = createPdfCanvasFactory();
+  const factory = createPdfCanvasFactory(renderBudget);
   let source;
   try {
     source = await pdfjs.getDocument({
@@ -545,27 +600,28 @@ export async function flattenPdf(
       useSystemFonts: true,
       disableFontFace: false,
     }).promise;
-  } catch {
+  } catch (err) {
+    if (err instanceof AppError) throw err;
     throw new AppError(
-      `Could not read "${file.originalname}". It may be password-protected or corrupted.`,
+      'Could not read this PDF document. It may be password-protected or corrupted.',
       422,
+      'UNREADABLE_PDF',
     );
   }
 
-  if (source.numPages === 0) throw new AppError('This PDF has no pages.', 422);
-  if (source.numPages > 80) throw new AppError('Raster flatten supports up to 80 pages per PDF.');
+  if (source.numPages === 0) throw new AppError('This PDF has no pages.', 422, 'EMPTY_PDF');
+  if (source.numPages > 80) throw new AppError('Raster flatten supports up to 80 pages per PDF.', 413, 'TOO_MANY_PAGES');
 
   const out = await PDFDocument.create();
   const scale = options.dpi / 72;
 
   for (let pageNum = 1; pageNum <= source.numPages; pageNum += 1) {
     const page = await source.getPage(pageNum);
+    validatePdfViewBox(page.view);
     const ptViewport = page.getViewport({ scale: 1 });
     const renderViewport = page.getViewport({ scale });
-    const canvas = createCanvas(
-      Math.max(1, Math.floor(renderViewport.width)),
-      Math.max(1, Math.floor(renderViewport.height)),
-    );
+    const dims = renderBudget.reserveCanvas(renderViewport.width, renderViewport.height);
+    const canvas = createCanvas(dims.width, dims.height);
     const context = canvas.getContext('2d');
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -708,8 +764,9 @@ export async function pdfToText(
   options: { selection: string },
 ): Promise<OutputFile> {
   if (!hasSignature(file.buffer, 'pdf')) {
-    throw new AppError(`"${file.originalname}" is not a valid PDF file.`, 415);
+    throw new AppError('Uploaded file is not a valid PDF document.', 415, 'INVALID_PDF');
   }
+  const budget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
   const pdfjs = await getPdfjs();
   let source;
   try {
@@ -719,42 +776,61 @@ export async function pdfToText(
     }).promise;
   } catch {
     throw new AppError(
-      `Could not read "${file.originalname}". It may be password-protected or corrupted.`,
+      'Could not read this PDF document. It may be password-protected or corrupted.',
       422,
+      'UNREADABLE_PDF',
     );
   }
-  if (source.numPages === 0) throw new AppError('This PDF has no pages.', 422);
-
-  const indices = options.selection.trim()
-    ? parsePageSelection(options.selection, source.numPages)
-    : Array.from({ length: source.numPages }, (_, index) => index);
-
-  const sections: string[] = [];
-  for (const index of indices) {
-    const page = await source.getPage(index + 1);
-    const content = await page.getTextContent();
-    let lastY: number | null = null;
-    const chunks: string[] = [];
-    for (const item of content.items) {
-      if (!item || typeof item.str !== 'string') continue;
-      const y = Array.isArray(item.transform) ? Number(item.transform[5]) : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
-        chunks.push('\n');
-      } else if (chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n') && !chunks[chunks.length - 1].endsWith(' ')) {
-        chunks.push(' ');
-      }
-      chunks.push(item.str);
-      if (y !== null) lastY = y;
+  try {
+    if (source.numPages === 0) throw new AppError('This PDF has no pages.', 422, 'EMPTY_PDF');
+    if (source.numPages > MAX_PDF_PAGES) {
+      throw new AppError(`PDFs with more than ${MAX_PDF_PAGES} pages are not supported.`, 413, 'TOO_MANY_PAGES');
     }
-    sections.push(`--- Page ${index + 1} ---\n${chunks.join('').trim()}`);
-  }
 
-  const textOutput = sections.join('\n\n') + '\n';
-  return {
-    name: `${baseName(file.originalname)}-extracted.txt`,
-    mime: 'text/plain; charset=utf-8',
-    data: Buffer.from(textOutput, 'utf8'),
-  };
+    const indices = options.selection.trim()
+      ? parsePageSelection(options.selection, source.numPages)
+      : Array.from({ length: source.numPages }, (_, index) => index);
+
+    const sections: string[] = [];
+    let totalBytes = 0;
+    for (const index of indices) {
+      budget.assertWithinDeadline();
+      const page = await source.getPage(index + 1);
+      validatePdfViewBox(page.view);
+      const content = await page.getTextContent();
+      let lastY: number | null = null;
+      const chunks: string[] = [];
+      for (const item of content.items) {
+        if (!item || typeof item.str !== 'string') continue;
+        totalBytes += Buffer.byteLength(item.str, 'utf8');
+        if (totalBytes > MAX_EXTRACTED_TEXT_BYTES) {
+          throw new AppError(
+            'Extracted text exceeds the maximum supported size.',
+            413,
+            'TEXT_LIMIT_EXCEEDED',
+          );
+        }
+        const y = Array.isArray(item.transform) ? Number(item.transform[5]) : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+          chunks.push('\n');
+        } else if (chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n') && !chunks[chunks.length - 1].endsWith(' ')) {
+          chunks.push(' ');
+        }
+        chunks.push(item.str);
+        if (y !== null) lastY = y;
+      }
+      sections.push(`--- Page ${index + 1} ---\n${chunks.join('').trim()}`);
+    }
+
+    const textOutput = sections.join('\n\n') + '\n';
+    return {
+      name: `${baseName(file.originalname)}-extracted.txt`,
+      mime: 'text/plain; charset=utf-8',
+      data: Buffer.from(textOutput, 'utf8'),
+    };
+  } finally {
+    await source.destroy?.().catch(() => undefined);
+  }
 }
 
 export type MetadataOptions = {

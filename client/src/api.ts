@@ -77,7 +77,11 @@ export async function processFiles(
 
   while (Date.now() - started < JOB_TIMEOUT_MS) {
     const statusResponse = await fetch(`/api/jobs/${created.job.id}`, {
-      headers: { 'x-job-token': created.ownerToken },
+      credentials: 'same-origin',
+      headers: {
+        'x-job-token': created.ownerToken,
+        ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+      },
       cache: 'no-store',
     });
     if (!statusResponse.ok) {
@@ -100,7 +104,11 @@ export async function processFiles(
       onStage?.('downloading');
       outputName = job.output?.name ?? outputName;
       const download = await fetch(`/api/jobs/${created.job.id}/download`, {
-        headers: { 'x-job-token': created.ownerToken },
+        credentials: 'same-origin',
+        headers: {
+          'x-job-token': created.ownerToken,
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
         cache: 'no-store',
       });
       if (!download.ok) {
@@ -124,9 +132,14 @@ export async function processFiles(
 }
 
 export async function deleteRemoteJob(jobId: string, ownerToken: string): Promise<boolean> {
+  const sessionToken = getSessionToken();
   const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
     method: 'DELETE',
-    headers: { 'x-job-token': ownerToken },
+    credentials: 'same-origin',
+    headers: {
+      'x-job-token': ownerToken,
+      ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+    },
   });
   return response.ok || response.status === 404;
 }

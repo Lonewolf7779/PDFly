@@ -181,11 +181,14 @@ export function SignatureModal({ onClose, onUse }: Props) {
     <div className="modal-backdrop" onPointerDown={onClose}>
       <div className="modal signature-modal" onPointerDown={(event) => event.stopPropagation()}>
         <div className="modal-head">
-          <h3>Create your signature</h3>
+          <h3>Create visual electronic signature</h3>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
             <X size={18} />
           </button>
         </div>
+        <p className="subbar-hint" style={{ margin: '0 0 10px' }}>
+          Adds a visual signature appearance (ink/image overlay) to unsigned PDFs. This is not a cryptographic PKCS#7/PAdES digital certificate.
+        </p>
 
         <div className="segmented">
           <button type="button" className={mode === 'draw' ? 'is-active' : ''} onClick={() => setMode('draw')}>

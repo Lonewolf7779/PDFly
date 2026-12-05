@@ -2,21 +2,30 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import {
-  authenticateToken,
-  checkQuota,
-  extractSessionToken,
-  recordUsage,
-  subjectKeyFor,
+  computeRequestFingerprint,
+  executeWithIdempotency,
+  parseIdempotencyKey,
+  releaseQuota,
+  reserveQuota,
 } from '../accounts/service';
 import { config } from '../config';
 import { AppError } from '../errors';
 import { logger, serializeError } from '../logger';
 import {
+  requireProcessingAccess,
+  resolveRequestAuth,
+  stripClientIdentityFields,
+} from '../middleware/access';
+import {
   createJob,
+  toPublicJob,
   deleteJobNow,
   getJobDownload,
   getPublicJob,
+  validateJobFiles,
 } from '../pipeline';
+import { durable } from '../operations/ledger';
+import { submitJob } from '../operations/jobs';
 import { isToolName, parseToolOptions } from '../pipeline/options';
 import { scanUploads } from '../security/scan';
 import { requireFiles } from '../utils/files';
@@ -57,29 +66,64 @@ export const jobsRouter = Router();
 jobsRouter.post(
   '/',
   createLimiter,
+  requireProcessingAccess,
   upload.array('files', config.maxFiles),
   asyncHandler(async (req, res) => {
+    stripClientIdentityFields(req.body);
     const rawTool = req.body?.tool;
     if (!isToolName(rawTool)) throw new AppError('Unknown tool.', 400, 'UNKNOWN_TOOL');
 
     const files = requireFiles(req.files, rawTool === 'merge' || rawTool === 'compare-pdf' ? 2 : 1);
-    const token = extractSessionToken(req.header('authorization'), req.header('cookie'));
-    const user = await authenticateToken(token);
+    const { user, subjectKey } = await resolveRequestAuth(req, res);
     if (!user && config.requireAuthForJobs) {
       throw new AppError('Sign in to create jobs.', 401, 'AUTH_REQUIRED');
     }
-    const subjectKey = subjectKeyFor(user, req.ip);
-    await checkQuota(subjectKey);
-    await scanUploads(files);
+
     const options = parseToolOptions(rawTool, req.body);
-    const { job, ownerToken } = await createJob({ tool: rawTool, files, options });
-    await recordUsage(
+    validateJobFiles(rawTool, files);
+
+    const idempotencyKey = parseIdempotencyKey(
+      req.header('idempotency-key') ?? req.header('x-idempotency-key'),
+    );
+    const fingerprint = computeRequestFingerprint(`job:${rawTool}`, files, options);
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+
+    if (durable) {
+      await scanUploads(files);
+      const created = await submitJob({ tool:rawTool, files, options, ownerUserId:user?.id,
+        subject:subjectKey, fingerprint, key:idempotencyKey, replayProof:req.header('x-job-token') });
+      res.status(202).json({job:toPublicJob(created.record),ownerToken:created.ownerToken});
+      return;
+    }
+
+    const created = await executeWithIdempotency<Awaited<ReturnType<typeof createJob>>>({
       subjectKey,
-      files.reduce((sum, file) => sum + file.size, 0),
-    ).catch((error) => {
-      logger.error('quota.recordFailed', { subjectKey, error: serializeError(error) });
+      scope: `async:${rawTool}`,
+      idempotencyKey,
+      fingerprint,
+      onReplay: cached => {
+        if (!user && (!req.header('x-job-token') || req.header('x-job-token') !== cached.ownerToken))
+          throw new AppError('Anonymous replay requires the original job token.',403,'REPLAY_AUTH_REQUIRED');
+      },
+      run: async () => {
+        await scanUploads(files);
+        const reservation = await reserveQuota(subjectKey, totalBytes);
+        try {
+          return await createJob({
+            tool: rawTool,
+            files,
+            options,
+            ownerUserId: user?.id,
+            quotaReservation: reservation,
+          });
+        } catch (error) {
+          await releaseQuota(reservation).catch(() => undefined);
+          throw error;
+        }
+      },
     });
-    res.status(202).json({ job, ownerToken });
+
+    res.status(202).json(created);
   }),
 );
 
@@ -87,7 +131,8 @@ jobsRouter.get(
   '/:id',
   statusLimiter,
   asyncHandler(async (req, res) => {
-    const job = await getPublicJob(jobIdParam(req.params.id), req.header('x-job-token'));
+    const { user } = await resolveRequestAuth(req, res);
+    const job = await getPublicJob(jobIdParam(req.params.id), req.header('x-job-token'), user);
     if (!job) throw new AppError('Job not found or expired.', 404, 'JOB_NOT_FOUND');
     res.json(job);
   }),
@@ -97,9 +142,11 @@ jobsRouter.get(
   '/:id/download',
   statusLimiter,
   asyncHandler(async (req, res) => {
+    const { user } = await resolveRequestAuth(req, res);
     const { record, stream } = await getJobDownload(
       jobIdParam(req.params.id),
       req.header('x-job-token'),
+      user,
     );
     if (!record.output) throw new AppError('Download is unavailable.', 404, 'JOB_NOT_FOUND');
 
@@ -134,7 +181,12 @@ jobsRouter.delete(
   '/:id',
   statusLimiter,
   asyncHandler(async (req, res) => {
-    const deleted = await deleteJobNow(jobIdParam(req.params.id), req.header('x-job-token'));
+    const { user } = await resolveRequestAuth(req, res);
+    const deleted = await deleteJobNow(
+      jobIdParam(req.params.id),
+      req.header('x-job-token'),
+      user,
+    );
     if (!deleted) throw new AppError('Job not found or already deleted.', 404, 'JOB_NOT_FOUND');
     res.status(204).end();
   }),

@@ -1,7 +1,15 @@
-import zlib from 'node:zlib';
 import { createCanvas } from '@napi-rs/canvas';
 import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
-import sharp from 'sharp';
+import { config } from '../config';
+import { AppError } from '../errors';
+import {
+  DecompressionBudgetTracker,
+  inflateBounded,
+  MAX_IMAGE_PIXELS,
+  RenderBudgetTracker,
+  safeSharp,
+  validatePdfViewBox,
+} from '../security/guards';
 import { createPdfCanvasFactory, getPdfjs } from './editor.service';
 import { loadPdf, type UploadedFile } from './pdf.service';
 
@@ -31,7 +39,16 @@ function undoPngPredictor(
 ): Buffer {
   const bytesPerPixel = channels;
   const rowLength = width * channels;
-  const output = Buffer.alloc(rowLength * height);
+  const expectedInputBytes = (rowLength + 1) * height;
+  const outputBytes = rowLength * height;
+  if (
+    !Number.isSafeInteger(expectedInputBytes) ||
+    !Number.isSafeInteger(outputBytes) ||
+    data.length < expectedInputBytes
+  ) {
+    throw new Error('Malformed PNG predictor stream length');
+  }
+  const output = Buffer.alloc(outputBytes);
   let offset = 0;
 
   for (let row = 0; row < height; row += 1) {
@@ -73,6 +90,7 @@ async function reencodeEmbeddedImages(
   file: UploadedFile,
   quality: number,
   maxDimension: number,
+  decompressionBudget: DecompressionBudgetTracker,
 ): Promise<{ candidate: Buffer; replacedImages: number }> {
   const document = await loadPdf(file);
   let replacedImages = 0;
@@ -87,7 +105,23 @@ async function reencodeEmbeddedImages(
     const bits = Number(object.dict.lookup(PDFName.of('BitsPerComponent')) ?? 8);
     const colorSpace = String(object.dict.lookup(PDFName.of('ColorSpace')) ?? '/DeviceRGB');
 
-    if (!Number.isInteger(width) || !Number.isInteger(height) || bits !== 8) continue;
+    if (
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      bits !== 8
+    ) {
+      throw new AppError('PDF contains an image stream with invalid dimensions.', 422, 'INVALID_IMAGE_DIMENSIONS');
+    }
+    const pixelCount = width * height;
+    if (!Number.isSafeInteger(pixelCount) || pixelCount > MAX_IMAGE_PIXELS) {
+      throw new AppError(
+        'PDF contains an embedded image exceeding safe pixel bounds.',
+        413,
+        'IMAGE_DIMENSIONS_EXCEEDED',
+      );
+    }
     if (object.dict.lookup(PDFName.of('Decode'))) continue;
 
     try {
@@ -96,7 +130,7 @@ async function reencodeEmbeddedImages(
 
       if (filter === '/DCTDecode') {
         if (colorSpace !== '/DeviceRGB' && colorSpace !== '/DeviceGray') continue;
-        let pipeline = sharp(Buffer.from(object.contents)).resize({
+        let pipeline = safeSharp(Buffer.from(object.contents)).resize({
           width: maxDimension,
           height: maxDimension,
           fit: 'inside',
@@ -107,7 +141,7 @@ async function reencodeEmbeddedImages(
       } else if (filter === '/FlateDecode') {
         if (colorSpace !== '/DeviceRGB' && colorSpace !== '/DeviceGray') continue;
         const channels = colorSpace === '/DeviceGray' ? 1 : 3;
-        let pixels: Buffer = zlib.inflateSync(Buffer.from(object.contents));
+        let pixels = await inflateBounded(object.contents, { budget: decompressionBudget });
         const parameters = object.dict.lookup(PDFName.of('DecodeParms'));
         if (parameters instanceof PDFDict) {
           const predictor = Number(parameters.lookup(PDFName.of('Predictor')) ?? 1);
@@ -119,7 +153,7 @@ async function reencodeEmbeddedImages(
           }
         }
         if (pixels.length !== width * height * channels) continue;
-        let pipeline = sharp(pixels, { raw: { width, height, channels } }).resize({
+        let pipeline = safeSharp(pixels, { raw: { width, height, channels } }).resize({
           width: maxDimension,
           height: maxDimension,
           fit: 'inside',
@@ -138,7 +172,10 @@ async function reencodeEmbeddedImages(
         object.dict.delete(PDFName.of('DecodeParms'));
       }
       replacedImages += 1;
-    } catch {
+    } catch (err) {
+      if (err instanceof AppError && (err.status === 413 || err.code === 'DECOMPRESSION_LIMIT_EXCEEDED')) {
+        throw err;
+      }
       continue;
     }
   }
@@ -152,9 +189,10 @@ async function reencodeEmbeddedImages(
 async function rasterCompressToTarget(
   file: UploadedFile,
   targetBytes: number,
+  renderBudget: RenderBudgetTracker,
 ): Promise<Buffer | null> {
   const pdfjs = await getPdfjs();
-  const factory = createPdfCanvasFactory();
+  const factory = createPdfCanvasFactory(renderBudget);
   let source;
   try {
     source = await pdfjs.getDocument({
@@ -163,7 +201,8 @@ async function rasterCompressToTarget(
       useSystemFonts: true,
       disableFontFace: false,
     }).promise;
-  } catch {
+  } catch (err) {
+    if (err instanceof AppError) throw err;
     return null;
   }
 
@@ -177,18 +216,21 @@ async function rasterCompressToTarget(
 
   let smallest: Buffer | null = null;
   for (const attempt of attempts) {
+    renderBudget.assertWithinDeadline();
     const out = await PDFDocument.create();
     const scale = attempt.dpi / 72;
     for (let pageNum = 1; pageNum <= source.numPages; pageNum += 1) {
       const page = await source.getPage(pageNum);
+      validatePdfViewBox(page.view);
       const ptView = page.getViewport({ scale: 1 });
       const view = page.getViewport({ scale });
-      const canvas = createCanvas(Math.max(1, Math.floor(view.width)), Math.max(1, Math.floor(view.height)));
+      const dims = renderBudget.reserveCanvas(view.width, view.height);
+      const canvas = createCanvas(dims.width, dims.height);
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport: view, canvasFactory: factory, background: '#ffffff' }).promise;
-      const jpg = await sharp(canvas.toBuffer('image/png'))
+      const jpg = await safeSharp(canvas.toBuffer('image/png'))
         .flatten({ background: '#ffffff' })
         .jpeg({ quality: attempt.quality, mozjpeg: true })
         .toBuffer();
@@ -209,8 +251,10 @@ export async function compressPdf(
   level: CompressionLevel,
   targetKb?: number,
 ): Promise<CompressionResult> {
+  const decompressionBudget = new DecompressionBudgetTracker();
+  const renderBudget = new RenderBudgetTracker(undefined, config.jobTimeoutMs);
   const { quality, maxDimension } = PRESETS[level];
-  const initial = await reencodeEmbeddedImages(file, quality, maxDimension);
+  const initial = await reencodeEmbeddedImages(file, quality, maxDimension, decompressionBudget);
   let replacedImages = initial.replacedImages;
   let best = initial.candidate.length < file.buffer.length ? initial.candidate : file.buffer;
 
@@ -222,14 +266,20 @@ export async function compressPdf(
     ];
     for (const pass of extraPasses) {
       if (best.length <= targetBytes) break;
-      const attempt = await reencodeEmbeddedImages(file, pass.quality, pass.maxDimension);
+      renderBudget.assertWithinDeadline();
+      const attempt = await reencodeEmbeddedImages(
+        file,
+        pass.quality,
+        pass.maxDimension,
+        decompressionBudget,
+      );
       if (attempt.candidate.length < best.length) {
         best = attempt.candidate;
         replacedImages = Math.max(replacedImages, attempt.replacedImages);
       }
     }
     if (best.length > targetBytes) {
-      const rasterized = await rasterCompressToTarget(file, targetBytes);
+      const rasterized = await rasterCompressToTarget(file, targetBytes, renderBudget);
       if (rasterized && rasterized.length < best.length) {
         best = rasterized;
       }

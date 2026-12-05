@@ -2,10 +2,13 @@ import { closeAccounts, initAccounts } from './accounts/service';
 import { createApp } from './app';
 import { config } from './config';
 import { logger, serializeError } from './logger';
-import { closePipeline, startInlineWorker } from './pipeline';
+import { verifyOperations } from './operations/ledger';
+import { closePipeline, startDispatchRecovery, startInlineWorker } from './pipeline';
 
 async function main(): Promise<void> {
+  await verifyOperations();
   await initAccounts();
+  startDispatchRecovery();
   if (config.workerInline) startInlineWorker();
 
   const app = createApp();

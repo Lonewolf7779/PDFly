@@ -717,15 +717,15 @@ export function ToolOptions({ tool, options, onChange }: Props) {
     return (
       <div className="options-panel">
         <label className="field">
-          <span className="field-label">Document password (if required to open)</span>
+          <span className="field-label">Document password (if encrypted)</span>
           <input
             type="password"
             value={options.password ?? ''}
-            placeholder="Enter password (leave blank if only print/copy locked)"
+            placeholder="Enter open password to verify"
             onChange={(e) => onChange({ password: e.target.value })}
           />
           <span className="field-hint">
-            Supports 40-bit, 128-bit and AES-256 encrypted PDFs when you provide the open password.
+            Lossless safety gate active: PDFly never converts encrypted PDFs into blurry/unsearchable page images. Encrypted streams requiring rasterization are rejected until native lossless QPDF decryption is enabled.
           </span>
         </label>
       </div>
@@ -796,6 +796,9 @@ export function ToolOptions({ tool, options, onChange }: Props) {
           />
           <span>Redact long ID / card / account numbers (9–16 digits)</span>
         </label>
+        <p className="options-note">
+          <strong>Output notice:</strong> Redacted PDFs are rasterized at 150 DPI into flat JPEG page images to destroy underlying PDF text streams, form fields, annotations, and metadata. Selectable text, vector crispness, bookmarks, and hyperlinks are not preserved, and visual quality may degrade relative to vector originals. Documents containing scanned pages, mixed digital text + embedded images, Optional Content Layers (OCGs), nested Form XObjects, vertical/BiDi scripts, or unlocatable target terms are rejected fail-closed rather than partially redacted.
+        </p>
       </div>
     );
   }
@@ -845,28 +848,8 @@ export function ToolOptions({ tool, options, onChange }: Props) {
   if (tool === 'pdf-to-pdfa') {
     return (
       <div className="options-panel">
-        <div className="field-row">
-          <label className="field">
-            <span className="field-label">Archival Title (optional)</span>
-            <input
-              type="text"
-              value={options.title ?? ''}
-              placeholder="Defaults to filename"
-              onChange={(e) => onChange({ title: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span className="field-label">Author / Organization (optional)</span>
-            <input
-              type="text"
-              value={options.author ?? ''}
-              placeholder="Archival author"
-              onChange={(e) => onChange({ author: e.target.value })}
-            />
-          </label>
-        </div>
-        <p className="options-note">
-          Embeds ISO 19005-1 (PDF/A-1b) XMP conformance packet and archival document identifiers.
+        <p className="options-note" role="status">
+          <strong>Temporarily Unavailable:</strong> PDF to PDF/A archival conversion is currently gated while full ISO 19005 font embedding, ICC OutputIntents, and independent veraPDF compliance verification are being completed. PDFly does not label ordinary PDFs as PDF/A.
         </p>
       </div>
     );

@@ -53,7 +53,7 @@ describe('editor correctness', () => {
     expect(edited?.y).toBeCloseTo(210, 0);
   });
 
-  it('replaces form field values without leaving the original value', async () => {
+  it('blocks silent flattening of interactive AcroForm fields while preserving fillable fields on unrelated edits', async () => {
     const document = await PDFDocument.create();
     const page = document.addPage([400, 300]);
     const form = document.getForm();
@@ -62,13 +62,27 @@ describe('editor correctness', () => {
     field.addToPage(page, { x: 40, y: 240, width: 200, height: 24 });
     form.updateFieldAppearances(await document.embedFont(StandardFonts.Helvetica));
     const source = Buffer.from(await document.save());
-    const annotations: Annotation[] = [
+
+    // Direct field overlay on an interactive AcroForm PDF must be rejected rather than silently flattening the form
+    const fieldAttempt: Annotation[] = [
       { type: 'field', pageId: 'p0', x: 0.1, y: 0.2, width: 0.5, height: 0.08, value: 'NEW VALUE', color: '#000000', fontSize: 12 },
     ];
-    const result = await applyEdits(uploaded(source), { pages: [{ id: 'p0', source: 0 }], annotations });
+    await expect(
+      applyEdits(uploaded(source), { pages: [{ id: 'p0', source: 0 }], annotations: fieldAttempt }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'INTERACTIVE_FORM_EDITING_RESTRICTED',
+    });
+
+    // Unrelated overlay edit must preserve the interactive AcroForm field and its existing value intact
+    const unrelated: Annotation[] = [
+      { type: 'text', pageId: 'p0', x: 0.1, y: 0.65, text: 'REVIEWED NOTE', color: '#000000', fontSize: 12, font: 'helvetica' },
+    ];
+    const result = await applyEdits(uploaded(source), { pages: [{ id: 'p0', source: 0 }], annotations: unrelated });
+    const outDoc = await PDFDocument.load(result.data);
+    expect(outDoc.getForm().getTextField('name').getText()).toBe('OLD VALUE');
     const items = await textItems(result.data);
-    expect(items.some((item) => item.str.includes('OLD'))).toBe(false);
-    expect(items.some((item) => item.str.includes('NEW'))).toBe(true);
+    expect(items.some((item) => item.str.includes('REVIEWED NOTE'))).toBe(true);
   });
 
   it('clamps field boxes placed near the right edge', async () => {

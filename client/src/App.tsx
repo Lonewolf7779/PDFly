@@ -331,6 +331,11 @@ export default function App() {
           file={editorSession.file}
           initialTool={editorSession.mode}
           onClose={() => setEditorSession(null)}
+          onOpenRedactTool={() => {
+            const currentFile = editorSession.file;
+            setEditorSession(null);
+            continueWithTool('redact-pdf', currentFile);
+          }}
         />
       )}
 
@@ -479,10 +484,12 @@ export default function App() {
                         <button
                           type="button"
                           className="button button-primary button-block"
-                          disabled={busy || files.length === 0}
+                          disabled={busy || files.length === 0 || tool.id === 'pdf-to-pdfa'}
                           onClick={handleProcess}
                         >
-                          {busy ? (
+                          {tool.id === 'pdf-to-pdfa' ? (
+                            <>Temporarily unavailable (ISO validation gate)</>
+                          ) : busy ? (
                             <>
                               <Loader2 size={18} className="spin" /> Processing…
                             </>

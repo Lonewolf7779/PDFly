@@ -9,7 +9,7 @@ import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { config } from './config';
 import { AppError } from './errors';
-import { pdfJobs } from './jobs';
+import { documentExecutionService } from './execution';
 import { logger, serializeError } from './logger';
 import {
   metricsTokenMatches,
@@ -86,18 +86,18 @@ export function createApp() {
     res.locals.requestId = requestId;
     res.setHeader('X-Request-Id', requestId);
 
-    const requestPath = req.originalUrl.split('?')[0];
     const started = process.hrtime.bigint();
     res.on('finish', () => {
       const durationMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6);
+      const normalizedRoute = metricRoute(req);
       logger.info('request.complete', {
         requestId,
         method: req.method,
-        path: requestPath,
+        path: normalizedRoute,
         status: res.statusCode,
         durationMs,
       });
-      recordHttpRequest(req.method, metricRoute(req), res.statusCode, durationMs);
+      recordHttpRequest(req.method, normalizedRoute, res.statusCode, durationMs);
     });
     next();
   });
@@ -148,6 +148,7 @@ export function createApp() {
   );
   app.use(
     cors({
+      exposedHeaders: ['X-Operation-Token'],
       origin: config.isProduction
         ? config.clientOrigin.split(',').map((origin) => origin.trim())
         : true,
@@ -281,7 +282,7 @@ ${urls
     '/api/ready',
     asyncHandler(async (_req, res) => {
       const memory = process.memoryUsage();
-      const jobs = pdfJobs.stats();
+      const jobs = documentExecutionService.stats();
       const [health, security, accountsHealthy] = await Promise.all([
         checkPipelineHealth(),
         checkScanHealth(),
@@ -336,7 +337,7 @@ ${urls
         return;
       }
 
-      const stats = pdfJobs.stats();
+      const stats = documentExecutionService.stats();
       setRuntimeGauges({
         memoryRssBytes: process.memoryUsage().rss,
         syncJobsActive: stats.active,
@@ -366,6 +367,24 @@ ${urls
 
   app.use('/api', pdfRouter);
   app.use('/api/edit', editRouter);
+
+  const pdfjsRootDir = path.dirname(require.resolve('pdfjs-dist/package.json'));
+  app.use(
+    '/pdfjs/cmaps',
+    express.static(path.join(pdfjsRootDir, 'cmaps'), {
+      index: false,
+      maxAge: '1y',
+      immutable: true,
+    }),
+  );
+  app.use(
+    '/pdfjs/standard_fonts',
+    express.static(path.join(pdfjsRootDir, 'standard_fonts'), {
+      index: false,
+      maxAge: '1y',
+      immutable: true,
+    }),
+  );
 
   if (fs.existsSync(config.clientDist)) {
     app.use(
@@ -413,7 +432,9 @@ ${urls
     logger.error('request.failed', {
       requestId: res.locals.requestId,
       method: req.method,
-      path: req.path,
+      route: metricRoute(req),
+      stage: 'http',
+      errorCode: 'INTERNAL_ERROR',
       error: serializeError(error),
     });
     res.status(500).json({
